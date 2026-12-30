@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Scott Parlane
 # SPDX-License-Identifier: GPL-3.0-only
-"""xwm.py XWM.H WIRE.HPP WORK: is our C header the same protocol as xw-multiplexer's own ?
+"""xwm.py XWM.H WIRE.HPP WORK: is our C header (lib's graphics/xwm.h) the same protocol as xw-multiplexer's own ?
 
 They're each built into a program that prints every number, and where every field is.
 """
