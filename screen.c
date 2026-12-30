@@ -11,7 +11,7 @@
 #include "sys/os.h"
 #include "extra/diag.h"
 
-#include "ge.h"
+#include "session.h"
 
 #define SIZE_MAX_HERE 0x4000 // (libdraw's most, in either direction)
 
@@ -31,6 +31,18 @@ struct screen *screen_of_driver(cap_id driver){
 		s = s->next;
 	}
 	return s;
+}
+
+struct screen *screen_of_user(struct screen *after, u32 user){
+	struct screen *s = (after == NULL) ? screens : after->next;
+	while(s != NULL && (s->user != user || !s->used)){
+		s = s->next;
+	}
+	return s;
+}
+
+struct screen *screen_next(struct screen *after){
+	return (after == NULL) ? screens : after->next;
 }
 
 void screen_driver_gone(struct screen *s){
@@ -108,9 +120,12 @@ void screen_add(const graphics_screen *gs, cap_id driver){
 void screen_enter(struct screen *s, const graphics_enter *enter){
 	memcpy(s->name, enter->name, sizeof(s->name));
 	s->name[sizeof(s->name) - 1] = '\0';
+	const bool same = s->used && s->user == enter->user;
 	s->user = enter->user;
-	s->shown = true;
+	s->used = s->shown = true;
 	seat_find(s, 1); // (so there's a pointer before it's moved)
+	seats_enter(s, same);
+	sessions_output(s->user, s->width, s->height);
 	screen_damage_all(s);
 	printf("GE: screen %u is for '%s'\n", (unsigned)s->id, s->name);
 }
@@ -118,7 +133,7 @@ void screen_enter(struct screen *s, const graphics_enter *enter){
 void screen_leave(struct screen *s){
 	s->shown = false;
 	for(struct seat *seat = s->seats; seat != NULL; seat = seat->next){
-		seat_leave(seat);
+		seat_leave(s, seat);
 	}
 }
 
@@ -129,15 +144,6 @@ static int least(int a, int b){
 
 static int most(int a, int b){
 	return (a > b) ? a : b;
-}
-
-static struct rect join(struct rect a, struct rect b){
-	const int x = least(a.x, b.x), y = least(a.y, b.y);
-	return (struct rect){ x, y, most(a.x + a.width, b.x + b.width) - x, most(a.y + a.height, b.y + b.height) - y };
-}
-
-static bool overlap(struct rect a, struct rect b){
-	return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
 void screen_damage(struct screen *s, struct rect r){
@@ -151,15 +157,15 @@ void screen_damage(struct screen *s, struct rect r){
 	}
 	// (those that overlap go together, and then that could overlap another)
 	for(int i = 0; i < s->damage_count; i++){
-		if(overlap(s->damage[i], r)){
-			r = join(s->damage[i], r);
+		if(rect_overlap(s->damage[i], r)){
+			r = rect_join(s->damage[i], r);
 			s->damage[i] = s->damage[--s->damage_count];
 			i = -1;
 		}
 	}
 	if(s->damage_count == GRAPHICS_RECTS){ // (it's a lot, so draw all that's between them too)
 		while(s->damage_count > 0){
-			r = join(s->damage[--s->damage_count], r);
+			r = rect_join(s->damage[--s->damage_count], r);
 		}
 	}
 	s->damage[s->damage_count++] = r;
