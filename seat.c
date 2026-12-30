@@ -207,8 +207,8 @@ static struct xwm_input_ptr pointer_message(const struct seat *seat, u32 event){
 		.surface_id = seat->over->id,
 		.time_ms = now_ms(),
 		.event_type = event,
-		.x = (seat->x - x) * 256, // (it has 8 bits after the point)
-		.y = (seat->y - y) * 256,
+		.x = within(seat->x - x, 1 << 22) * 256, // (it has 8 bits after the point. Menus on menus can be a long way off)
+		.y = within(seat->y - y, 1 << 22) * 256,
 	};
 }
 
