@@ -132,6 +132,15 @@ static void told(struct model *m){
 	memmove(m->in, m->in + at, m->in_size);
 }
 
+unsigned launched = 0;
+
+bool program_ask(const char *name, u32 user){
+	(void)name;
+	(void)user;
+	launched++;
+	return true;
+}
+
 bool ipc_reply(cap_id cap, void *message, size_t size, cap_id *transfer, size_t transfer_max){
 	const graphics_packet *p = message;
 	struct model *m = model_of(cap.id);
@@ -404,7 +413,8 @@ static void console_step(void){
 		screen_enter(s, &e);
 		return;
 	}
-	struct seat *seat = seat_find(s, between(1, 2));
+	if(one_in(200)) seat_state(s, between(1, 3), between(GRAPHICS_SEAT_WAITING, GRAPHICS_SEAT_GONE));
+	struct seat *seat = seat_find(s, between(1, 3));
 	if(one_in(30)){ // the front window's close box, which is too small to be found by chance
 		const struct window *w = window_front(s->user);
 		const struct rect box = (w != NULL) ? window_close_box(s, w) : (struct rect){ 0, 0, 0, 0 };

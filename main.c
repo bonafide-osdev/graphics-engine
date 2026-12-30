@@ -20,6 +20,7 @@ union packet {
 	graphics_leave leave;
 	graphics_key key;
 	graphics_pointer pointer;
+	graphics_seat seat;
 	graphics_show_packet show;
 	graphics_data data;
 	u8 room[sizeof(graphics_data) + GRAPHICS_DATA_MAX];
@@ -62,6 +63,8 @@ static void from_console(const union packet *p, size_t size, cap_id cap){
 		seat_key(s, seat, &p->key.key);
 	}else if(size == sizeof(p->pointer) && type == GRAPHICS_POINTER && (seat = seat_find(s, p->pointer.seat)) != NULL){
 		seat_pointer(s, seat, &p->pointer.pointer);
+	}else if(size == sizeof(p->seat) && type == GRAPHICS_SEAT){
+		seat_state(s, p->seat.seat, p->seat.state);
 	}else{
 		printf("GE: not sure how to handle 0x%x (%u bytes)\n", (unsigned)type, (unsigned)size);
 	}

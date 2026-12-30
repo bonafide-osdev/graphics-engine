@@ -14,7 +14,6 @@
 #define BAR_TEXT DRAW_RGB(0xE0, 0xE0, 0xE0)
 #define BAR_SPACE 4 // (above and below its text)
 #define FRAME DRAW_RGB(0x70, 0x70, 0x70)
-#define FRAME_ACTIVE DRAW_RGB(0x1E, 0x82, 0x6E) // (the one that the keys are for)
 #define TITLE_TEXT DRAW_RGB(0xF0, 0xF0, 0xF0)
 
 int desktop_bar_height(const struct screen *s){
@@ -23,19 +22,34 @@ int desktop_bar_height(const struct screen *s){
 
 // The bar at the bottom says who it's for
 static void draw_bar(const struct screen *s, const draw_picture *on, int at_x, int at_y){
-	static const char help[] = "F1: the console";
+	static const char usual[] = "Alt-F2: start a program   F1: the console", mouse[] = "Click with the mouse that goes with that keyboard";
+	const struct seat *waiting = s->seats;
+	while(waiting != NULL && !waiting->waiting){
+		waiting = waiting->next;
+	}
+	const char *help = (waiting != NULL) ? mouse : usual;
 	const int height = desktop_bar_height(s), top = s->height - height - at_y, width = s->font->width;
 	draw_fill(on, 0, top, on->width, height, BAR);
 	draw_text(on, s->font, width - at_x, top + BAR_SPACE, s->name, strlen(s->name), BAR_TEXT, BAR);
-	const int length = sizeof(help) - 1;
+	const int length = strlen(help);
 	draw_text(on, s->font, s->width - (length + 1) * width - at_x, top + BAR_SPACE, help, length, BAR_TEXT, BAR);
+}
+
+// Which one's keys are for this window ? (NULL: nobody's)
+static const struct seat *user_of(const struct screen *s, const struct window *w){
+	const struct seat *seat = s->seats;
+	while(seat != NULL && seat->focus != w){
+		seat = seat->next;
+	}
+	return seat;
 }
 
 static void draw_frame(const struct screen *s, const struct window *w, const draw_picture *on, int at_x, int at_y){
 	const struct rect g = window_geometry(w);
 	const int title = window_title_height(s), edge = w->full ? 0 : WINDOW_EDGE;
 	const int x = w->x - at_x, y = w->y - at_y, width = s->font->width;
-	const draw_colour colour = w->active ? FRAME_ACTIVE : FRAME;
+	const struct seat *seat = user_of(s, w);
+	const draw_colour colour = (seat != NULL) ? seat_colour(seat) : FRAME;
 	draw_fill(on, x - edge, y - title - edge, g.width + 2 * edge, title + edge, colour);
 	draw_fill(on, x - edge, y, edge, g.height + edge, colour);
 	draw_fill(on, x + g.width, y, edge, g.height + edge, colour);

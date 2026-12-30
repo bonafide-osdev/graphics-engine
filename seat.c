@@ -12,6 +12,7 @@
 #include "extra/diag.h"
 
 #include "con/keys.h"
+#include "loader/start.h"
 
 #include "session.h"
 
@@ -50,6 +51,14 @@ struct seat *seat_find(struct screen *s, u32 id){
 		screen_damage(s, seat_pointer_rect(*last));
 	}
 	return *last;
+}
+
+draw_colour seat_colour(const struct seat *seat){
+	static const draw_colour colours[] = {
+		DRAW_RGB(0x1E, 0x82, 0x6E), DRAW_RGB(0xB8, 0x60, 0x18), DRAW_RGB(0x78, 0x48, 0xA8), DRAW_RGB(0xA8, 0x30, 0x50),
+		DRAW_RGB(0x28, 0x68, 0xB8), DRAW_RGB(0x70, 0x78, 0x18), DRAW_RGB(0x90, 0x50, 0x38), DRAW_RGB(0x50, 0x70, 0x80),
+	};
+	return colours[(seat->id - 1) % (sizeof(colours) / sizeof(colours[0]))];
 }
 
 // The nearest from 0 to size - 1
@@ -144,10 +153,12 @@ static void set_focus(struct seat *seat, struct window *w){
 		if(!has_focus(old)){
 			window_active(old, false);
 		}
+		window_changed(old); // (its frame has the colour of whoever's using it)
 	}
 	seat->focus = w;
 	if(w != NULL){
 		window_active(w, true);
+		window_changed(w);
 		say_key(seat, XWM_KEY_MODIFIERS_ONLY, false);
 	}
 }
@@ -161,11 +172,18 @@ void seat_key(struct screen *s, struct seat *seat, const console_keypress *key){
 	set_bit(seat->held, key->key, pressed);
 	const bool changed = locks != seat->locks || modifiers(seat) != before;
 	seat->locks = locks;
+	s->last_seat = pressed ? seat->id : s->last_seat;
 	if(pressed && key->key == KEY_TAB && (has_bit(seat->held, KEY_LEFT_ALT) || has_bit(seat->held, KEY_RIGHT_ALT))){
 		struct window *w = window_back(s->user); // alt and tab: the last one's in front now
 		if(w != NULL){
 			window_raise(w);
 			set_focus(seat, w);
+		}
+		return;
+	}
+	if(pressed && key->key == KEY_F1 + 1 && (modifiers(seat) & (1 << 3))){ // alt and F2: a window to start a program with
+		if(!program_ask("launcher", s->user)){
+			printf("GE: couldn't start the launcher\n");
 		}
 		return;
 	}
@@ -352,6 +370,7 @@ void seat_pointer(struct screen *s, struct seat *seat, const console_pointer *po
 	}
 	look(s, seat, moved);
 	if(pressed != 0){
+		s->last_seat = seat->id;
 		printf("GE: button %u at %i, %i on screen %u\n", (unsigned)__builtin_ctz(pressed) + 1, x, y, (unsigned)s->id);
 	}
 	for(int i = 0; i < 32; i++){
@@ -405,6 +424,26 @@ void seat_leave(struct screen *s, struct seat *seat){
 	}
 }
 
+void seat_state(struct screen *s, u32 id, u32 state){
+	struct seat *seat = seat_find(s, id);
+	if(seat == NULL){
+		return;
+	}
+	seat->waiting = state == GRAPHICS_SEAT_WAITING;
+	if(state == GRAPHICS_SEAT_GONE && id != 1){
+		struct seat **at = &s->seats;
+		seat_leave(s, seat);
+		set_focus(seat, NULL);
+		while(*at != seat){
+			at = &(*at)->next;
+		}
+		*at = seat->next;
+		free(seat);
+		s->last_seat = (s->last_seat == id) ? 0 : s->last_seat;
+	}
+	screen_damage_all(s); // (its pointer, and what the bar says)
+}
+
 void seats_forget(const struct window *w){
 	for(struct screen *s = NULL; (s = screen_next(s)) != NULL;){
 		for(struct seat *seat = s->seats; seat != NULL; seat = seat->next){
@@ -430,7 +469,10 @@ void seats_forget(const struct window *w){
 void seats_new_window(struct window *w){
 	for(struct screen *s = NULL; (s = screen_of_user(s, w->session->user)) != NULL;){
 		for(struct seat *seat = s->seats; seat != NULL; seat = seat->next){
-			set_focus(seat, w);
+			// (it's most likely what the last to do something was waiting for, and others could be typing)
+			if(seat->id == s->last_seat || seat->focus == NULL || s->last_seat == 0){
+				set_focus(seat, w);
+			}
 		}
 	}
 }
@@ -458,10 +500,11 @@ void seat_draw(const struct seat *seat, const draw_picture *on, int at_x, int at
 	if(x >= (int)on->width || y >= (int)on->height || x + ARROW_WIDTH <= 0 || y + ARROW_HEIGHT <= 0){
 		return;
 	}
+	const draw_colour inside = (seat->id == 1) ? DRAW_RGB(255, 255, 255) : seat_colour(seat);
 	for(int j = 0; j < ARROW_HEIGHT; j++){
 		for(int i = 0; arrow[j][i] != '\0'; i++){
 			if(arrow[j][i] != ' '){
-				draw_fill(on, x + i, y + j, 1, 1, (arrow[j][i] == 'X') ? DRAW_RGB(0, 0, 0) : DRAW_RGB(255, 255, 255));
+				draw_fill(on, x + i, y + j, 1, 1, (arrow[j][i] == 'X') ? DRAW_RGB(0, 0, 0) : inside);
 			}
 		}
 	}
