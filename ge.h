@@ -41,6 +41,7 @@ struct seat {
 	u32 drag_edges; // (0: moving)
 	int drag_x, drag_y; // where the pointer was when that started
 	struct rect drag_from; // and where the window was
+	struct window *closing; // its close box was pressed, and the button still is
 };
 
 // (NULL: no memory)

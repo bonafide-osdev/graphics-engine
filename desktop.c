@@ -40,7 +40,14 @@ static void draw_frame(const struct screen *s, const struct window *w, const dra
 	draw_fill(on, x - edge, y, edge, g.height + edge, colour);
 	draw_fill(on, x + g.width, y, edge, g.height + edge, colour);
 	draw_fill(on, x, y + g.height, g.width, edge, colour);
-	const int room = g.width / width - 1, length = strlen(w->title);
+	const struct rect box = window_close_box(s, w);
+	const int margin = title / 3, size = title - 2 * margin; // (of the cross in that)
+	for(int i = 0; i < size && box.width != 0; i++){
+		const int left = box.x - at_x + margin, top = box.y - at_y + margin + i;
+		draw_fill(on, left + i, top, 2, 1, TITLE_TEXT);
+		draw_fill(on, left + size - 1 - i, top, 2, 1, TITLE_TEXT);
+	}
+	const int room = (g.width - box.width) / width - 1, length = strlen(w->title);
 	if(room > 0){
 		draw_text(on, s->font, x + width / 2, y - title + 4, w->title, (length < room) ? length : room, TITLE_TEXT, colour);
 	}

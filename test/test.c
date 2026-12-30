@@ -28,6 +28,7 @@ static struct model {
 	bool damaged; // it's said something wrong, so it can be dropped at any time
 	int waiting; // how many packets it has from them
 	bool hello, answered;
+	u32 version; // of the protocol
 	struct {
 		bool there;
 		u32 width, height;
@@ -38,7 +39,7 @@ static struct model {
 } models[SESSIONS];
 static bool busy[SCREENS]; // the screens' drivers
 static u32 next_cap = 1000;
-static u32 messages_seen, frames_checked;
+static u32 messages_seen, frames_checked, closes_seen;
 
 static void failed(const char *why){
 	printf("GE: FAIL: %s\n", why);
@@ -109,6 +110,11 @@ static void told(struct model *m){
 			case XWM_MSG_INPUT_KEY: wanted = sizeof(struct xwm_input_key); break;
 			case XWM_MSG_POPUP_PLACED: wanted = sizeof(struct xwm_popup_placed); break;
 			case XWM_MSG_SURFACE_CONFIGURE: wanted = sizeof(struct xwm_surface_configure); break;
+			case XWM_MSG_SURFACE_CLOSE:
+				wanted = sizeof(struct xwm_surface_close);
+				if(m->version < 28) failed("it asked a session that's too old to close a window");
+				closes_seen++;
+				break;
 			case XWM_MSG_INPUT_PTR: {
 				struct xwm_input_ptr p;
 				memcpy(&p, m->in + at + sizeof(h), sizeof(p));
@@ -363,9 +369,10 @@ static void session_step(int i){
 		session_add((cap_id){ m->cap }, user);
 	}
 	if(!m->hello){
-		const struct xwm_hello h = { .version = XWM_PROTOCOL_VERSION + between(0, 3), .session_name = "test", .min_version = 10 };
+		const struct xwm_hello h = { .version = between(27, XWM_PROTOCOL_VERSION + 3), .session_name = "test", .min_version = 10 };
 		add_message(XWM_MSG_HELLO, &h, sizeof(h));
 		m->hello = true;
+		m->version = h.version;
 	}
 	spoil = i == SESSIONS - 1;
 	for(int times = between(1, 6); times > 0; times--) add_something(m);
@@ -398,6 +405,18 @@ static void console_step(void){
 		return;
 	}
 	struct seat *seat = seat_find(s, between(1, 2));
+	if(one_in(30)){ // the front window's close box, which is too small to be found by chance
+		const struct window *w = window_front(s->user);
+		const struct rect box = (w != NULL) ? window_close_box(s, w) : (struct rect){ 0, 0, 0, 0 };
+		if(box.width != 0){
+			console_pointer p = { .x = box.x + box.width / 2 - seat->x, .y = box.y + box.height / 2 - seat->y };
+			seat_pointer(s, seat, &p);
+			p = (console_pointer){ .buttons = 1 };
+			seat_pointer(s, seat, &p);
+			if(one_in(2)) seat_pointer(s, seat, &(console_pointer){ .buttons = 0 });
+		}
+		return;
+	}
 	if(one_in(3)){
 		const console_keypress k = { .keymasks = rand() & 0x3F, .key = one_in(2) ? between(0xE0, 0xE7) : between(0, 0x65), .state = between(0, 2) };
 		seat_key(s, seat, &k);
@@ -450,6 +469,8 @@ int main(int argc, char **argv){
 		models[i].damaged = true;
 		session_gone(session_find((cap_id){ models[i].cap }));
 	}
-	printf("GE: PASS (%u of their windows were right, and it said %u things to them)\n", (unsigned)frames_checked, (unsigned)messages_seen);
+	if(closes_seen == 0) failed("no window was asked to close");
+	printf("GE: PASS (%u of their windows were right, and it said %u things to them, %u of those to close one)\n",
+		(unsigned)frames_checked, (unsigned)messages_seen, (unsigned)closes_seen);
 	return 0;
 }
