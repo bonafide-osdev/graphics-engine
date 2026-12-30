@@ -144,6 +144,7 @@ static bool has_focus(const struct window *w){
 
 static void set_focus(struct seat *seat, struct window *w){
 	struct window *old = seat->focus;
+	w = (seat->login == NULL) ? w : NULL; // (they're typing something else)
 	if(old == w){
 		return;
 	}
@@ -163,18 +164,45 @@ static void set_focus(struct seat *seat, struct window *w){
 	}
 }
 
+// Someone else wants to use this one, or whoever that was has finished
+static void change_user(struct screen *s, struct seat *seat){
+	if(seat->user != 0){
+		seat_user_is(s, seat, 0, "");
+		return;
+	}
+	login_open(s, seat);
+	if(seat->login != NULL){
+		seat_leave(s, seat);
+		set_focus(seat, NULL);
+	}
+}
+
 void seat_key(struct screen *s, struct seat *seat, const console_keypress *key){
 	const u32 locks = key->keymasks & (CONSOLE_KP_CAPS_LOCK | CONSOLE_KP_NUM_LOCK), before = modifiers(seat);
 	const bool pressed = key->state == CONSOLE_KEY_PRESSED, again = key->state == CONSOLE_KEY_AGAIN;
+	if(again && seat->login != NULL){
+		login_key(s, seat, key);
+		return;
+	}
 	if(again || (!pressed && !has_bit(seat->held, key->key))){
 		return; // (programs do that by themselves. Or it was pressed when the console had the screen, so it wasn't for us)
 	}
 	set_bit(seat->held, key->key, pressed);
 	const bool changed = locks != seat->locks || modifiers(seat) != before;
 	seat->locks = locks;
-	s->last_seat = pressed ? seat->id : s->last_seat;
+	seat->turn = pressed ? ++s->turn : seat->turn;
+	if(seat->login != NULL){
+		if(pressed){
+			login_key(s, seat, key);
+		}
+		return;
+	}
+	if(pressed && key->key == KEY_F1 + 5 && (modifiers(seat) & (1 << 3)) && seat->id != 1){ // alt and F6
+		change_user(s, seat); // (the first is always whoever logged in to the console)
+		return;
+	}
 	if(pressed && key->key == KEY_TAB && (has_bit(seat->held, KEY_LEFT_ALT) || has_bit(seat->held, KEY_RIGHT_ALT))){
-		struct window *w = window_back(s->user); // alt and tab: the last one's in front now
+		struct window *w = window_back(s, seat_user(s, seat)); // alt and tab: the last one's in front now
 		if(w != NULL){
 			window_raise(w);
 			set_focus(seat, w);
@@ -182,7 +210,7 @@ void seat_key(struct screen *s, struct seat *seat, const console_keypress *key){
 		return;
 	}
 	if(pressed && key->key == KEY_F1 + 1 && (modifiers(seat) & (1 << 3))){ // alt and F2: a window to start a program with
-		if(!program_ask("launcher", s->user)){
+		if(!program_ask("launcher", seat_user(s, seat))){
 			printf("GE: couldn't start the launcher\n");
 		}
 		return;
@@ -244,10 +272,16 @@ static void say_wheel(const struct seat *seat, const console_pointer *pointer){
 	session_say(seat->over->session, XWM_MSG_INPUT_PTR, &m, sizeof(m), false);
 }
 
+// Only windows of whoever's at this seat are any use to it
+static struct window *ours(const struct screen *s, const struct seat *seat, struct window *w){
+	return (w != NULL && w->session->user == seat_user(s, seat)) ? w : NULL;
+}
+
 // What is it in now ?
 static void look(const struct screen *s, struct seat *seat, bool moved){
 	const struct hit hit = window_at(s, seat->x, seat->y);
-	struct window *w = (seat->pressed != 0) ? seat->over : (seat->drag == NULL && seat->closing == NULL && hit.part == hit_inside) ? hit.window : NULL;
+	const bool inside = seat->drag == NULL && seat->closing == NULL && seat->login == NULL && hit.part == hit_inside;
+	struct window *w = (seat->pressed != 0) ? seat->over : inside ? ours(s, seat, hit.window) : NULL;
 	if(w == seat->over){
 		if(moved && w != NULL){
 			say_pointer(seat, XWM_PTR_MOTION);
@@ -325,8 +359,8 @@ static void close_end(const struct screen *s, struct seat *seat){
 static void press(const struct screen *s, struct seat *seat, int button){
 	const struct hit hit = window_at(s, seat->x, seat->y);
 	const bool alt = has_bit(seat->held, KEY_LEFT_ALT);
-	struct window *w = whole(hit.window);
-	if(seat->drag != NULL || seat->closing != NULL){
+	struct window *w = whole(ours(s, seat, hit.window));
+	if(seat->drag != NULL || seat->closing != NULL || seat->login != NULL){
 		return;
 	}
 	if(seat->pressed != 0){ // (it's all for the window that the first was in)
@@ -370,7 +404,7 @@ void seat_pointer(struct screen *s, struct seat *seat, const console_pointer *po
 	}
 	look(s, seat, moved);
 	if(pressed != 0){
-		s->last_seat = seat->id;
+		seat->turn = ++s->turn;
 		printf("GE: button %u at %i, %i on screen %u\n", (unsigned)__builtin_ctz(pressed) + 1, x, y, (unsigned)s->id);
 	}
 	for(int i = 0; i < 32; i++){
@@ -400,10 +434,27 @@ void seats_look(void){
 	}
 }
 
+u32 seat_user(const struct screen *s, const struct seat *seat){
+	return (seat->user != 0) ? seat->user : s->user;
+}
+
+void seat_user_is(struct screen *s, struct seat *seat, u32 user, const char *name){
+	seat_leave(s, seat);
+	set_focus(seat, NULL);
+	seat->user = user;
+	memmove(seat->name, name, strlen(name) + 1); // (it could be its own)
+	set_focus(seat, window_front(s, seat_user(s, seat)));
+	sessions_output(seat_user(s, seat), s->width, s->height);
+	screen_damage_all(s); // (whose windows there are, and what's in the bar)
+	if(user != 0){
+		printf("GE: seat %u on screen %u is for '%s'\n", (unsigned)seat->id, (unsigned)s->id, name);
+	}
+}
+
 void seats_enter(struct screen *s, bool same){
 	for(struct seat *seat = s->seats; seat != NULL; seat = seat->next){
-		if(!same || seat->focus == NULL){
-			set_focus(seat, window_front(s->user));
+		if((!same && seat->user == 0) || seat->focus == NULL){
+			set_focus(seat, window_front(s, seat_user(s, seat)));
 		}
 	}
 }
@@ -434,12 +485,12 @@ void seat_state(struct screen *s, u32 id, u32 state){
 		struct seat **at = &s->seats;
 		seat_leave(s, seat);
 		set_focus(seat, NULL);
+		login_close(s, seat);
 		while(*at != seat){
 			at = &(*at)->next;
 		}
 		*at = seat->next;
 		free(seat);
-		s->last_seat = (s->last_seat == id) ? 0 : s->last_seat;
 	}
 	screen_damage_all(s); // (its pointer, and what the bar says)
 }
@@ -460,7 +511,7 @@ void seats_forget(const struct window *w){
 			if(seat->focus == w){
 				seat->focus = NULL;
 				memset(seat->sent, 0, sizeof(seat->sent));
-				set_focus(seat, window_front(s->user));
+				set_focus(seat, window_front(s, seat_user(s, seat)));
 			}
 		}
 	}
@@ -468,9 +519,14 @@ void seats_forget(const struct window *w){
 
 void seats_new_window(struct window *w){
 	for(struct screen *s = NULL; (s = screen_of_user(s, w->session->user)) != NULL;){
+		const struct seat *last = NULL; // (it's most likely what the last to do something was waiting for, and others could be typing)
+		for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
+			if(seat_user(s, seat) == w->session->user && (last == NULL || seat->turn > last->turn)){
+				last = seat;
+			}
+		}
 		for(struct seat *seat = s->seats; seat != NULL; seat = seat->next){
-			// (it's most likely what the last to do something was waiting for, and others could be typing)
-			if(seat->id == s->last_seat || seat->focus == NULL || s->last_seat == 0){
+			if(seat == last || (seat->focus == NULL && seat_user(s, seat) == w->session->user)){
 				set_focus(seat, w);
 			}
 		}

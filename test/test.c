@@ -12,6 +12,7 @@
 
 #include "session.h"
 #include "libdraw.h"
+#include "con/keys.h"
 
 #define SCREENS 2
 #define WIDTH 640
@@ -134,9 +135,14 @@ static void told(struct model *m){
 
 unsigned launched = 0;
 
+// (a name's as good as its number here)
+u32 auth_check_user(const char *name, const char *pass){
+	return (strcmp(pass, "right") == 0) ? atoi(name) : 0;
+}
+
 bool program_ask(const char *name, u32 user){
 	(void)name;
-	(void)user;
+	if(user < 1 || user > 3) failed("a program was started for nobody");
 	launched++;
 	return true;
 }
@@ -402,6 +408,60 @@ static void session_step(int i){
 }
 
 // ---- Someone who's using it ----
+static void type(struct screen *s, struct seat *seat, u8 key, char value, u32 masks){
+	console_keypress k = { .keymasks = masks, .key = key, .value = value, .state = CONSOLE_KEY_PRESSED };
+	seat_key(s, seat, &k);
+	k.state = CONSOLE_KEY_RELEASED;
+	k.value = 0;
+	seat_key(s, seat, &k);
+}
+
+static u32 logins = 0;
+
+// Someone logs in at one, or gets it wrong, or whoever was there has finished
+static void log_in(struct screen *s, struct seat *seat){
+	const console_keypress alt = { .key = KEY_LEFT_ALT, .state = CONSOLE_KEY_PRESSED }, no_alt = { .key = KEY_LEFT_ALT, .state = CONSOLE_KEY_RELEASED };
+	const u32 before = seat_user(s, seat);
+	const bool was = seat->user != 0;
+	while(seat->login != NULL) type(s, seat, KEY_ESCAPE, 27, 0);
+	seat_key(s, seat, &alt);
+	type(s, seat, KEY_F1 + 5, 0, CONSOLE_KP_ALT);
+	seat_key(s, seat, &no_alt);
+	if(seat->id == 1 || was){
+		if(seat->user != 0 || seat->login != NULL) failed("someone's still logged in");
+		return;
+	}
+	if(seat->login == NULL || seat->focus != NULL) failed("there's nowhere to log in");
+	const char user = between('1', '3');
+	const bool right = one_in(2);
+	if(one_in(4)){ // more than there's room for
+		for(int i = 0; i < 100; i++) type(s, seat, KEY_A, 'x', 0);
+		for(int i = 0; i < 100; i++) type(s, seat, KEY_BACKSPACE, '\b', 0);
+	}
+	type(s, seat, KEY_A, user, 0);
+	type(s, seat, KEY_ENTER, '\n', 0);
+	for(const char *c = right ? "right" : "wrong"; *c != '\0'; c++) type(s, seat, KEY_A, *c, 0);
+	if(one_in(3)) return; // (they've gone to get coffee)
+	type(s, seat, KEY_ENTER, '\n', 0);
+	if(right != (seat->login == NULL)) failed("the wrong password was right, or the right one wrong");
+	if(seat_user(s, seat) != (right ? (u32)user - '0' : before)) failed("someone else is logged in");
+	logins += right;
+}
+
+// Is everyone only using their own ? (And are they shown to someone ?)
+static void check_users(void){
+	for(struct screen *s = NULL; (s = screen_next(s)) != NULL;){
+		for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
+			const u32 user = seat_user(s, seat);
+			if(seat->login != NULL && (seat->focus != NULL || seat->over != NULL || seat->pressed != 0)) failed("a program gets what's typed to log in");
+			if(seat->focus != NULL && seat->focus->session->user != user) failed("someone's keys are for another's window");
+			if(seat->over != NULL && seat->over->session->user != user) failed("someone's mouse is in another's window");
+			if((seat->drag != NULL && seat->drag->session->user != user) || (seat->closing != NULL && seat->closing->session->user != user)) failed("someone's moving another's window");
+			if(seat->id == 1 && seat->user != 0) failed("the first seat isn't the console's user's");
+		}
+	}
+}
+
 static void console_step(void){
 	struct screen *s = screen_find(between(1, SCREENS));
 	if(one_in(60)){
@@ -416,7 +476,7 @@ static void console_step(void){
 	if(one_in(200)) seat_state(s, between(1, 3), between(GRAPHICS_SEAT_WAITING, GRAPHICS_SEAT_GONE));
 	struct seat *seat = seat_find(s, between(1, 3));
 	if(one_in(30)){ // the front window's close box, which is too small to be found by chance
-		const struct window *w = window_front(s->user);
+		const struct window *w = window_front(s, seat_user(s, seat));
 		const struct rect box = (w != NULL) ? window_close_box(s, w) : (struct rect){ 0, 0, 0, 0 };
 		if(box.width != 0){
 			console_pointer p = { .x = box.x + box.width / 2 - seat->x, .y = box.y + box.height / 2 - seat->y };
@@ -427,6 +487,7 @@ static void console_step(void){
 		}
 		return;
 	}
+	if(one_in(300)) log_in(s, seat);
 	if(one_in(3)){
 		const console_keypress k = { .keymasks = rand() & 0x3F, .key = one_in(2) ? between(0xE0, 0xE7) : between(0, 0x65), .state = between(0, 2) };
 		seat_key(s, seat, &k);
@@ -473,13 +534,14 @@ int main(int argc, char **argv){
 		other_step();
 		seats_look();
 		sessions_check();
+		check_users();
 		screens_draw();
 	}
 	for(int i = 0; i < SESSIONS; i++) if(models[i].cap != 0){
 		models[i].damaged = true;
 		session_gone(session_find((cap_id){ models[i].cap }));
 	}
-	if(closes_seen == 0) failed("no window was asked to close");
+	if(closes_seen == 0 || logins == 0 || launched == 0) failed("no window was asked to close, or nobody logged in");
 	printf("GE: PASS (%u of their windows were right, and it said %u things to them, %u of those to close one)\n",
 		(unsigned)frames_checked, (unsigned)messages_seen, (unsigned)closes_seen);
 	return 0;

@@ -1,5 +1,5 @@
 MODULE_NAME = graphics-engine
-C_CODE = main.c screen.c seat.c desktop.c rect.c session.c reader.c windows.c evdev.c
+C_CODE = main.c screen.c seat.c desktop.c rect.c session.c reader.c windows.c evdev.c login.c
 ASM_CODE =
 CLEAN =
 ALL_TARGETS =
