@@ -31,8 +31,8 @@ struct login {
 	char password[64];
 };
 
-struct rect login_rect(const struct screen *s, const struct seat *seat){
-	if(seat->login == NULL){
+struct rect box_rect(const struct screen *s, const struct seat *seat){
+	if(!seat_has_box(seat)){
 		return (struct rect){ 0, 0, 0, 0 };
 	}
 	const int width = COLUMNS * s->font->width, height = ROWS * s->font->height;
@@ -40,9 +40,9 @@ struct rect login_rect(const struct screen *s, const struct seat *seat){
 	return (struct rect){ (s->width - width) / 2, s->height / 8 + slot * (height + s->font->height), width, height };
 }
 
-bool login_at(const struct screen *s, int x, int y){
+bool box_at(const struct screen *s, int x, int y){
 	const struct seat *seat = s->seats;
-	while(seat != NULL && !rect_has(login_rect(s, seat), x, y)){
+	while(seat != NULL && !rect_has(box_rect(s, seat), x, y)){
 		seat = seat->next;
 	}
 	return seat != NULL;
@@ -50,13 +50,13 @@ bool login_at(const struct screen *s, int x, int y){
 
 void login_open(struct screen *s, struct seat *seat){
 	if(seat->login == NULL && (seat->login = calloc(1, sizeof(struct login))) != NULL){
-		screen_damage(s, login_rect(s, seat));
+		screen_damage(s, box_rect(s, seat));
 	}
 }
 
 void login_close(struct screen *s, struct seat *seat){
 	if(seat->login != NULL){
-		screen_damage(s, login_rect(s, seat));
+		screen_damage(s, box_rect(s, seat));
 		for(volatile char *c = seat->login->password; c < seat->login->password + sizeof(seat->login->password); c++){
 			*c = '\0'; // (volatile, or the compiler can leave this out)
 		}
@@ -84,7 +84,7 @@ void login_key(struct screen *s, struct seat *seat, const console_keypress *key)
 	char *field = l->on_password ? l->password : l->name;
 	const size_t length = strlen(field), most = (l->on_password ? sizeof(l->password) : sizeof(l->name)) - 1;
 	const bool again = key->state == CONSOLE_KEY_AGAIN;
-	screen_damage(s, login_rect(s, seat));
+	screen_damage(s, box_rect(s, seat));
 	if(key->key == KEY_ESCAPE){
 		login_close(s, seat);
 		seat_user_is(s, seat, seat->user, seat->name);
@@ -125,7 +125,7 @@ void login_draw(const struct screen *s, const struct seat *seat, const draw_pict
 	if(l == NULL){
 		return;
 	}
-	const struct rect r = login_rect(s, seat);
+	const struct rect r = box_rect(s, seat);
 	const int width = s->font->width, height = s->font->height, x = r.x - at_x, y = r.y - at_y;
 	const draw_colour colour = seat_colour(seat);
 	draw_fill(on, x, y, r.width, r.height, colour);

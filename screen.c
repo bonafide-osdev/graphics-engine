@@ -44,6 +44,22 @@ bool screen_has(const struct screen *s, u32 user){
 	return seat != NULL && user != 0;
 }
 
+u32 screen_user(const struct screen *s, int which){
+	if(which == 0){
+		return s->user;
+	}
+	for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
+		const struct seat *before = s->seats; // (someone can be at a few of them)
+		while(before != seat && seat_user(s, before) != seat->user){
+			before = before->next;
+		}
+		if(before == seat && seat->user != 0 && seat->user != s->user && --which == 0){
+			return seat->user;
+		}
+	}
+	return 0;
+}
+
 const char *screen_name_of(const struct screen *s, u32 user){
 	const struct seat *seat = s->seats;
 	while(user != s->user && seat != NULL && seat->user != user){
