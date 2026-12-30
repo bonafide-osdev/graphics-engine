@@ -423,7 +423,7 @@ static void log_in(struct screen *s, struct seat *seat){
 	const console_keypress alt = { .key = KEY_LEFT_ALT, .state = CONSOLE_KEY_PRESSED }, no_alt = { .key = KEY_LEFT_ALT, .state = CONSOLE_KEY_RELEASED };
 	const u32 before = seat_user(s, seat);
 	const bool was = seat->user != 0;
-	while(seat->login != NULL) type(s, seat, KEY_ESCAPE, 27, 0);
+	while(seat_has_box(seat)) type(s, seat, KEY_ESCAPE, 27, 0);
 	seat_key(s, seat, &alt);
 	type(s, seat, KEY_F1 + 5, 0, CONSOLE_KP_ALT);
 	seat_key(s, seat, &no_alt);
@@ -448,15 +448,78 @@ static void log_in(struct screen *s, struct seat *seat){
 	logins += right;
 }
 
+// ---- Sharing ----
+static struct shared_window { // what someone's said
+	u32 screen, cap, id, owner, user;
+} said[200];
+static int said_count = 0;
+static u32 used_shared = 0;
+
+static int find_said(const struct screen *s, const struct window *w, u32 user){
+	int i = 0;
+	while(i < said_count && !(said[i].screen == s->id && said[i].cap == w->session->cap.id && said[i].id == w->id && said[i].user == user)) i++;
+	return i;
+}
+
+static void share_it(struct screen *s, struct seat *seat){
+	const console_keypress alt = { .key = KEY_LEFT_ALT, .state = CONSOLE_KEY_PRESSED }, no_alt = { .key = KEY_LEFT_ALT, .state = CONSOLE_KEY_RELEASED };
+	while(seat_has_box(seat)) type(s, seat, KEY_ESCAPE, 27, 0);
+	struct window *w = seat->focus;
+	const u32 owner = seat_user(s, seat);
+	seat_key(s, seat, &alt);
+	type(s, seat, KEY_F1 + 6, 0, CONSOLE_KP_ALT);
+	seat_key(s, seat, &no_alt);
+	if((seat->sharing != NULL) != (w != NULL && w->session->user == owner)) failed("someone can share another's window, or can't share their own");
+	if(seat->sharing == NULL) return;
+	u32 others[8];
+	int count = 0;
+	for(int i = 0; screen_user(s, i) != 0; i++) if(screen_user(s, i) != owner) others[count++] = screen_user(s, i);
+	int at = 0;
+	for(int i = between(0, 3); i > 0; i--){
+		const bool down = one_in(2);
+		type(s, seat, down ? KEY_DOWN : KEY_UP, 0, 0);
+		at = (down && at + 1 < count) ? at + 1 : (!down && at > 0) ? at - 1 : at;
+	}
+	const bool before = count > 0 && window_lets(s, w, others[at]);
+	type(s, seat, KEY_SPACE, ' ', 0);
+	if(count > 0){
+		const int i = find_said(s, w, others[at]);
+		if(before && i == said_count) failed("a window was shared that nobody said could be");
+		if(window_lets(s, w, others[at]) == before) failed("sharing didn't do what was asked");
+		if(i < said_count) said[i] = said[--said_count]; // (it could be about an older window with that number)
+		if(!before) said[said_count++] = (struct shared_window){ s->id, w->session->cap.id, w->id, owner, others[at] };
+	}
+	if(!one_in(3)){
+		type(s, seat, KEY_ENTER, '\n', 0);
+		if(seat_has_box(seat) || seat->focus != w) failed("closing the box didn't go back to the window");
+	}
+}
+
+static bool can_use(const struct screen *s, struct window *w, u32 user){
+	if(w == NULL || w->session->user == user) return true;
+	const struct window *all = window_whole(w);
+	used_shared++;
+	return all != NULL && find_said(s, all, user) < said_count;
+}
+
+// Those that have been forgotten since
+static void check_said(void){
+	for(int i = said_count - 1; i >= 0; i--){
+		const struct screen *s = screen_find(said[i].screen);
+		const struct session *n = session_find((cap_id){ said[i].cap });
+		if(!screen_has(s, said[i].user) || !screen_has(s, said[i].owner) || n == NULL || window_find(n, said[i].id) == NULL) said[i] = said[--said_count];
+	}
+}
+
 // Is everyone only using their own ? (And are they shown to someone ?)
 static void check_users(void){
 	for(struct screen *s = NULL; (s = screen_next(s)) != NULL;){
 		for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
 			const u32 user = seat_user(s, seat);
-			if(seat->login != NULL && (seat->focus != NULL || seat->over != NULL || seat->pressed != 0)) failed("a program gets what's typed to log in");
-			if(seat->focus != NULL && seat->focus->session->user != user) failed("someone's keys are for another's window");
-			if(seat->over != NULL && seat->over->session->user != user) failed("someone's mouse is in another's window");
-			if((seat->drag != NULL && seat->drag->session->user != user) || (seat->closing != NULL && seat->closing->session->user != user)) failed("someone's moving another's window");
+			if(seat_has_box(seat) && (seat->focus != NULL || seat->over != NULL || seat->pressed != 0)) failed("a program gets what's typed to log in");
+			if(!can_use(s, seat->focus, user)) failed("someone's keys are for another's window");
+			if(!can_use(s, seat->over, user)) failed("someone's mouse is in another's window");
+			if(!can_use(s, seat->drag, user) || !can_use(s, seat->closing, user)) failed("someone's moving another's window");
 			if(seat->id == 1 && seat->user != 0) failed("the first seat isn't the console's user's");
 		}
 	}
@@ -488,6 +551,7 @@ static void console_step(void){
 		return;
 	}
 	if(one_in(300)) log_in(s, seat);
+	if(one_in(100)) share_it(s, seat);
 	if(one_in(3)){
 		const console_keypress k = { .keymasks = rand() & 0x3F, .key = one_in(2) ? between(0xE0, 0xE7) : between(0, 0x65), .state = between(0, 2) };
 		seat_key(s, seat, &k);
@@ -534,6 +598,7 @@ int main(int argc, char **argv){
 		other_step();
 		seats_look();
 		sessions_check();
+		check_said();
 		check_users();
 		screens_draw();
 	}
@@ -541,7 +606,7 @@ int main(int argc, char **argv){
 		models[i].damaged = true;
 		session_gone(session_find((cap_id){ models[i].cap }));
 	}
-	if(closes_seen == 0 || logins == 0 || launched == 0) failed("no window was asked to close, or nobody logged in");
+	if(closes_seen == 0 || logins == 0 || launched == 0 || used_shared == 0) failed("no window was asked to close or shared, or nobody logged in");
 	printf("GE: PASS (%u of their windows were right, and it said %u things to them, %u of those to close one)\n",
 		(unsigned)frames_checked, (unsigned)messages_seen, (unsigned)closes_seen);
 	return 0;

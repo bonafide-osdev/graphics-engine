@@ -97,6 +97,10 @@ struct window {
 	bool resizing, full; // full: as large as the screen has room for
 	struct rect small; // where it was before that
 	bool hold_right, hold_bottom; // which edges stay where they are when its size changes
+	struct share { // who else can use it, and at which screen
+		u32 screen, user;
+	} shares[8];
+	int share_count;
 };
 
 // What a session's messages do. false: it can't say that. (Those with a size have at least that much)
@@ -136,6 +140,14 @@ void window_active(struct window *w, bool active);
 void window_configure(struct window *w);
 void window_changed(const struct window *w);
 struct window *window_find(const struct session *n, u32 id);
+
+// The window that this is a part of (NULL: that's gone)
+struct window *window_whole(struct window *w);
+// Can this user use it, at this screen ? It's theirs, or whoever's it is has said so
+bool window_lets(const struct screen *s, struct window *w, u32 user);
+void window_share(const struct screen *s, struct window *w, u32 user, bool use);
+// Forget those where either has logged out
+void windows_check_shares(void);
 
 #define EDGE_TOP 1
 #define EDGE_BOTTOM 2

@@ -46,6 +46,7 @@ struct seat {
 	u32 user; // who logged in here (0: nobody, so it's whoever the screen is for)
 	char name[32];
 	struct login *login; // someone is (NULL: no)
+	struct sharing *sharing; // someone's saying who can use a window (NULL: no)
 	u32 turn; // it goes up each time that any of the screen's seats do something, so the latest has the most
 };
 
@@ -67,6 +68,10 @@ void seat_user_is(struct screen *s, struct seat *seat, u32 user, const char *nam
 u32 seat_user(const struct screen *s, const struct seat *seat);
 // The windows have changed (or whose they are), so it could be somewhere else
 void seats_look(void);
+// Is a window of ours open here (see below) ? What's typed is for that
+bool seat_has_box(const struct seat *seat);
+// They've finished with it
+void seat_box_done(struct screen *s, struct seat *seat);
 // Where a pointer is drawn
 struct rect seat_pointer_rect(const struct seat *seat);
 // Draw that. at: where on the screen the picture's top left is
@@ -77,9 +82,17 @@ void login_open(struct screen *s, struct seat *seat);
 void login_close(struct screen *s, struct seat *seat);
 void login_key(struct screen *s, struct seat *seat, const console_keypress *key);
 void login_draw(const struct screen *s, const struct seat *seat, const draw_picture *on, int at_x, int at_y);
-struct rect login_rect(const struct screen *s, const struct seat *seat);
+// Where that is, or the one below. (A seat only has one of them at a time)
+struct rect box_rect(const struct screen *s, const struct seat *seat);
 // Is any of them here ?
-bool login_at(const struct screen *s, int x, int y);
+bool box_at(const struct screen *s, int x, int y);
+
+// ---- share.c: and one to say who else can use a window ----
+void share_open(struct screen *s, struct seat *seat, struct window *w);
+void share_close(struct screen *s, struct seat *seat);
+struct window *share_window(const struct seat *seat);
+void share_key(struct screen *s, struct seat *seat, const console_keypress *key);
+void share_draw(const struct screen *s, const struct seat *seat, const draw_picture *on, int at_x, int at_y);
 
 // ---- screen.c: getting what's drawn onto a screen ----
 struct screen {
@@ -110,6 +123,8 @@ struct screen *screen_of_driver(cap_id driver);
 struct screen *screen_next(struct screen *after);
 // Is this one of those who are looking at it (or were the last to) ?
 bool screen_has(const struct screen *s, u32 user);
+// Each of them, from 0. (0: there aren't that many)
+u32 screen_user(const struct screen *s, int which);
 const char *screen_name_of(const struct screen *s, u32 user);
 // Is there more than one ?
 bool screen_is_shared(const struct screen *s);
