@@ -1,0 +1,455 @@
+// SPDX-FileCopyrightText: 2026 Scott Parlane
+// SPDX-License-Identifier: GPL-3.0-only
+
+// All of the graphics engine but main.c, with the kernel's part done here: some sessions say what's right and some don't, in
+// pieces of any size, while someone uses the keyboard and mouse. What's right has to end up in the windows, and nothing can
+// go wrong whatever they say. (It's built so that using the wrong memory stops it)
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+
+#include "session.h"
+#include "libdraw.h"
+
+#define SCREENS 2
+#define WIDTH 640
+#define HEIGHT 480
+#define SESSIONS 4
+#define IDS 6
+
+static const unsigned char dots[256 * 32 * 4];
+const struct draw_font font_8x16 = { 8, 16, dots }, font_12x24 = { 12, 24, dots }, font_16x32 = { 16, 32, dots };
+
+// What we think of a session
+static struct model {
+	u32 cap; // (0: there isn't one)
+	bool damaged; // it's said something wrong, so it can be dropped at any time
+	int waiting; // how many packets it has from them
+	bool hello, answered;
+	struct {
+		bool there;
+		u32 width, height;
+		draw_colour *pixels;
+	} window[IDS + 1];
+	u8 in[65536]; // what it's been told
+	size_t in_size;
+} models[SESSIONS];
+static bool busy[SCREENS]; // the screens' drivers
+static u32 next_cap = 1000;
+static u32 messages_seen, frames_checked;
+
+static void failed(const char *why){
+	printf("GE: FAIL: %s\n", why);
+	exit(1);
+}
+
+static int between(int low, int high){
+	return low + rand() % (high - low + 1);
+}
+
+static bool one_in(int times){
+	return rand() % times == 0;
+}
+
+static struct model *model_of(u32 cap){
+	for(int i = 0; i < SESSIONS; i++) if(cap != 0 && models[i].cap == cap) return &models[i];
+	return NULL;
+}
+
+// ---- What the kernel does ----
+bool get_time(u64 *time){
+	static u64 now = 0;
+	*time = now++;
+	return true;
+}
+
+bool cap_destroy(cap_id cap){
+	struct model *m = model_of(cap.id);
+	if(m != NULL){
+		if(!m->damaged) failed("a session was dropped, and it hadn't said anything wrong");
+		m->cap = 0;
+	}
+	return true;
+}
+
+static struct { u32 cap; void *memory; } shared[64];
+static int shared_count = 0;
+
+bool ipmm_create(cap_id cap, cap_id *caps, size_t size){
+	(void)cap;
+	caps[0].id = next_cap++;
+	caps[1].id = next_cap++;
+	shared[shared_count].cap = caps[0].id;
+	shared[shared_count++].memory = calloc(1, size);
+	return true;
+}
+
+bool ipmm_details(cap_id cap, pointer *address, size_t *size, bool *endian){
+	(void)endian;
+	for(int i = 0; i < shared_count; i++) if(shared[i].cap == cap.id) *address = (pointer)shared[i].memory;
+	*size = GRAPHICS_STRIP_SIZE;
+	return true;
+}
+
+// Whatever they say has to be in the protocol
+static void told(struct model *m){
+	struct xwm_msg_header h;
+	size_t at = 0;
+	while(m->in_size - at >= sizeof(h)){
+		memcpy(&h, m->in + at, sizeof(h));
+		if(h.payload_length > 1024) failed("it said something that's too long");
+		if(m->in_size - at - sizeof(h) < h.payload_length) break;
+		size_t wanted = 0;
+		switch(h.msg_type){
+			case XWM_MSG_ATTACH_ACK: wanted = sizeof(struct xwm_attach_ack); m->answered = true; break;
+			case XWM_MSG_VIEWER_FEATURES: wanted = sizeof(struct xwm_viewer_features); break;
+			case XWM_MSG_VIEWER_OUTPUT: wanted = sizeof(struct xwm_viewer_output) + sizeof(struct xwm_viewer_output_fractional); break;
+			case XWM_MSG_INPUT_KEY: wanted = sizeof(struct xwm_input_key); break;
+			case XWM_MSG_POPUP_PLACED: wanted = sizeof(struct xwm_popup_placed); break;
+			case XWM_MSG_SURFACE_CONFIGURE: wanted = sizeof(struct xwm_surface_configure); break;
+			case XWM_MSG_INPUT_PTR: {
+				struct xwm_input_ptr p;
+				memcpy(&p, m->in + at + sizeof(h), sizeof(p));
+				wanted = sizeof(p) + ((p.event_type == XWM_PTR_SCROLL) ? sizeof(struct xwm_ptr_scroll) : 0);
+				break;
+			}
+			default: failed("it said something that isn't for a session");
+		}
+		if(h.payload_length != wanted) failed("it said something with the wrong length");
+		if(!m->answered) failed("it said something before it answered");
+		messages_seen++;
+		at += sizeof(h) + h.payload_length;
+	}
+	m->in_size -= at;
+	memmove(m->in, m->in + at, m->in_size);
+}
+
+bool ipc_reply(cap_id cap, void *message, size_t size, cap_id *transfer, size_t transfer_max){
+	const graphics_packet *p = message;
+	struct model *m = model_of(cap.id);
+	(void)transfer;
+	(void)transfer_max;
+	if(size != sizeof(*p) + p->data_length) failed("a packet has the wrong length");
+	if(m == NULL){
+		if(cap.id < 1 || cap.id > SCREENS) failed("it's talking to someone who's gone");
+		if(p->type == GRAPHICS_SHOW){
+			const graphics_show_packet *show = message;
+			if(busy[cap.id - 1]) failed("a screen was drawn on before it was ready");
+			for(u32 i = 0; i < show->count; i++){
+				if(show->rect[i].x + show->rect[i].width > WIDTH || show->rect[i].y + show->rect[i].height > HEIGHT) failed("it's off the screen");
+			}
+			busy[cap.id - 1] = true;
+		}
+	}else if(p->type == GRAPHICS_DATA){
+		if(++m->waiting > GRAPHICS_DATA_WAITING) failed("a session has too many packets");
+		if(m->in_size + p->data_length > sizeof(m->in)) failed("too much to say");
+		memcpy(m->in + m->in_size, (const u8 *)message + sizeof(*p), p->data_length);
+		m->in_size += p->data_length;
+		told(m);
+	}
+	return true;
+}
+
+// ---- The sessions ----
+static u8 out[8 * 1024 * 1024];
+static size_t out_size;
+
+static void add(const void *data, size_t size){
+	if(size > sizeof(out) - out_size) failed("the test's too large");
+	memcpy(out + out_size, data, size);
+	out_size += size;
+}
+
+static void add_header(u32 type, size_t length){
+	const struct xwm_msg_header h = { type, length };
+	add(&h, sizeof(h));
+}
+
+static void add_message(u32 type, const void *payload, size_t size){
+	add_header(type, size);
+	add(payload, size);
+}
+
+// Send what's been added, in pieces
+static void send_out(struct model *m){
+	static union {
+		graphics_data packet;
+		u8 room[sizeof(graphics_data) + GRAPHICS_DATA_MAX];
+	} p;
+	for(size_t at = 0; at < out_size && m->cap != 0;){
+		size_t size = one_in(3) ? between(0, 20) : between(1, GRAPHICS_DATA_MAX);
+		size = (size < out_size - at) ? size : out_size - at;
+		p.packet.header = (graphics_packet){ GRAPHICS_DATA, size };
+		memcpy(p.packet.data, out + at, size);
+		at += size;
+		session_packet(session_find((cap_id){ m->cap }), &p.packet, sizeof(p.packet.header) + size);
+		sessions_check();
+	}
+	out_size = 0;
+}
+
+static struct xwm_rect some_rect(u32 width, u32 height){
+	const int x = between(0, width - 1), y = between(0, height - 1);
+	return (struct xwm_rect){ x, y, between(1, width - x), between(1, height - y) };
+}
+
+static void add_pixels(struct model *m, u32 id, struct xwm_rect r, u32 format){
+	for(int j = r.y; j < r.y + r.h; j++){
+		draw_colour row[512];
+		for(int i = 0; i < r.w; i++){
+			row[i] = (format == 1 || one_in(2)) ? 0xFF000000 | (u32)rand() >> 7 : 0;
+		}
+		add(row, r.w * sizeof(row[0]));
+		memcpy(m->window[id].pixels + j * m->window[id].width + r.x, row, r.w * sizeof(row[0]));
+	}
+}
+
+static bool spoil = false; // is this the session that gets things wrong ?
+
+static void add_frame(struct model *m, u32 id){
+	const bool whole = m->window[id].pixels == NULL || one_in(4);
+	struct xwm_frame f = { .surface_id = id, .format = id % 2, .buffer_scale = 1 };
+	struct xwm_rect rects[5];
+	if(whole){
+		m->window[id].width = between(1, 400);
+		m->window[id].height = between(1, 300);
+		free(m->window[id].pixels);
+		m->window[id].pixels = calloc(m->window[id].width * m->window[id].height, sizeof(draw_colour));
+	}
+	f.width = m->window[id].width;
+	f.height = m->window[id].height;
+	if(whole && one_in(2)){ // in bands
+		f.encoding = XWM_FRAME_BAND;
+		f.num_rects = 1;
+		for(u32 y = 0; y < f.height;){
+			const u32 rows = between(1, f.height - y);
+			const struct xwm_rect r = { 0, y, f.width, rows };
+			f.pixel_data_bytes = r.w * r.h * 4;
+			add_header(XWM_MSG_FRAME, sizeof(f) + sizeof(r) + f.pixel_data_bytes);
+			add(&f, sizeof(f));
+			add(&r, sizeof(r));
+			add_pixels(m, id, r, f.format);
+			y += rows;
+		}
+		return;
+	}
+	f.num_rects = whole ? 0 : between(1, 5);
+	for(u32 i = 0; i < f.num_rects; i++){
+		rects[i] = some_rect(f.width, f.height);
+		f.pixel_data_bytes += rects[i].w * rects[i].h * 4;
+	}
+	f.pixel_data_bytes += whole ? f.width * f.height * 4 : 0;
+	struct xwm_rect sent[5];
+	memcpy(sent, rects, sizeof(sent));
+	if(spoil && !whole && one_in(4)){ // (the number of pixels is still right)
+		struct xwm_rect *r = &sent[between(0, f.num_rects - 1)];
+		if(one_in(2)) r->x += between(1, one_in(2) ? 400 : 0xFFFF);
+		else r->y += between(1, one_in(2) ? 300 : 0xFFFF);
+		m->damaged = true;
+	}
+	add_header(XWM_MSG_FRAME, sizeof(f) + f.num_rects * sizeof(rects[0]) + f.pixel_data_bytes);
+	add(&f, sizeof(f));
+	add(sent, f.num_rects * sizeof(sent[0]));
+	if(whole) add_pixels(m, id, (struct xwm_rect){ 0, 0, f.width, f.height }, f.format);
+	for(u32 i = 0; i < f.num_rects; i++) add_pixels(m, id, rects[i], f.format);
+}
+
+static void add_something(struct model *m){
+	const u32 id = between(1, IDS), type = between(0, 14);
+	if(!m->window[id].there){
+		const bool part = id > 3;
+		const struct xwm_surface_new w = {
+			.surface_id = id, .role = part ? XWM_SURFACE_ROLE_POPUP : XWM_SURFACE_ROLE_TOPLEVEL, .parent_id = part ? between(1, IDS) : 0,
+			.popup_x = between(-50, 200), .popup_y = between(-50, 200),
+		};
+		add_message(XWM_MSG_SURFACE_NEW, &w, sizeof(w));
+		m->window[id].there = true;
+		m->window[id].pixels = NULL;
+		return;
+	}
+	switch(type){
+		case 0: {
+			const struct xwm_surface_del d = { id };
+			add_message(XWM_MSG_SURFACE_DEL, &d, sizeof(d));
+			free(m->window[id].pixels);
+			m->window[id].there = false;
+			m->window[id].pixels = NULL;
+			break;
+		}
+		case 1: {
+			struct xwm_surface_title t = { .surface_id = id };
+			for(size_t i = 0; i < sizeof(t.title); i++) t.title[i] = rand(); // (it mightn't end)
+			add_message(XWM_MSG_SURFACE_TITLE, &t, sizeof(t));
+			break;
+		}
+		case 2: {
+			const struct xwm_popup_position p = { id, rand() - rand(), between(-100, 100) };
+			add_message(XWM_MSG_POPUP_POSITION, &p, sizeof(p));
+			break;
+		}
+		case 3: {
+			const struct xwm_popup_place p = { .surface_id = id, .token = rand() };
+			add_message(XWM_MSG_POPUP_PLACE, &p, sizeof(p));
+			break;
+		}
+		case 4: {
+			const struct xwm_surface_geometry g = { id, between(-20, 20), between(-20, 20), between(0, 300), one_in(9) ? rand() : between(0, 300) };
+			add_message(XWM_MSG_SURFACE_GEOMETRY, &g, sizeof(g));
+			break;
+		}
+		case 5: {
+			const struct xwm_surface_size_limits l = { id, rand() - rand(), between(-9, 100), rand() - rand(), between(-9, 300) };
+			add_message(XWM_MSG_SURFACE_SIZE_LIMITS, &l, sizeof(l));
+			break;
+		}
+		case 6: {
+			const struct xwm_surface_decoration d = { id, between(1, 2) };
+			add_message(XWM_MSG_SURFACE_DECORATION, &d, sizeof(d));
+			break;
+		}
+		case 7: {
+			struct {
+				struct xwm_surface_input_region region;
+				struct xwm_region_rect rect[60];
+			} __attribute__((packed)) r = { .region = { id, one_in(3) ? XWM_INPUT_REGION_ALL : 0, between(0, 60) } };
+			for(int i = 0; i < 60; i++) r.rect[i] = (struct xwm_region_rect){ one_in(9) ? rand() : between(0, 100), between(0, 100), between(0, 100), between(0, 100) };
+			add_message(XWM_MSG_SURFACE_INPUT_REGION, &r, sizeof(r.region) + r.region.num_rects * sizeof(r.rect[0]));
+			break;
+		}
+		case 8: {
+			static const u32 types[] = { XWM_MSG_SURFACE_MOVE, XWM_MSG_SURFACE_MAXIMIZE, XWM_MSG_SURFACE_UNMAXIMIZE };
+			add_message(types[between(0, 2)], &id, sizeof(id));
+			break;
+		}
+		case 9: {
+			const struct xwm_surface_resize r = { id, rand() };
+			add_message(XWM_MSG_SURFACE_RESIZE, &r, sizeof(r));
+			break;
+		}
+		case 10: { // something that's newer than us
+			static const u8 nothing[5000];
+			add_message(between(0x70, 0x90), nothing, between(0, sizeof(nothing)));
+			break;
+		}
+		default: add_frame(m, id);
+	}
+}
+
+// Is what's in its windows what it said ?
+static void check(const struct model *m, u32 user){
+	const struct session *n = session_find((cap_id){ m->cap });
+	if(n == NULL || n->user != user) failed("a session isn't there");
+	for(u32 id = 1; id <= IDS; id++){
+		const struct window *w = window_find(n, id);
+		if((w != NULL) != m->window[id].there) failed("a window is there and shouldn't be, or isn't");
+		if(w != NULL && (w->picture.pixels != NULL) != (m->window[id].pixels != NULL)) failed("only one has a picture");
+		if(w != NULL && w->picture.pixels != NULL){
+			if(w->picture.width != m->window[id].width || w->picture.height != m->window[id].height) failed("a window's size is wrong");
+			if(memcmp(w->picture.pixels, m->window[id].pixels, (size_t)w->picture.width * w->picture.height * 4) != 0) failed("a window's pixels are wrong");
+			frames_checked++;
+		}
+	}
+}
+
+static void session_step(int i){
+	struct model *m = &models[i];
+	const u32 user = 1 + i % 2;
+	if(m->cap == 0){
+		for(u32 id = 1; id <= IDS; id++) free(m->window[id].pixels);
+		memset(m, 0, sizeof(*m));
+		m->cap = next_cap++;
+		session_add((cap_id){ m->cap }, user);
+	}
+	if(!m->hello){
+		const struct xwm_hello h = { .version = XWM_PROTOCOL_VERSION + between(0, 3), .session_name = "test", .min_version = 10 };
+		add_message(XWM_MSG_HELLO, &h, sizeof(h));
+		m->hello = true;
+	}
+	spoil = i == SESSIONS - 1;
+	for(int times = between(1, 6); times > 0; times--) add_something(m);
+	if(i == SESSIONS - 1 && one_in(4)){ // this one gets it wrong
+		m->damaged = true;
+		for(int times = between(1, 8); times > 0; times--){
+			const size_t at = one_in(2) ? rand() % out_size : (size_t)between(0, 60) % out_size;
+			out[at] = one_in(3) ? 0xFF : rand();
+		}
+		if(one_in(4)) out_size = rand() % out_size;
+	}
+	send_out(m);
+	if(m->cap != 0 && !m->damaged) check(m, user);
+	if(one_in(200) && m->cap != 0){ // it ends by itself
+		m->damaged = true;
+		session_gone(session_find((cap_id){ m->cap }));
+	}
+}
+
+// ---- Someone who's using it ----
+static void console_step(void){
+	struct screen *s = screen_find(between(1, SCREENS));
+	if(one_in(60)){
+		screen_leave(s); // (the console has it)
+		return;
+	}
+	if(!s->shown){
+		graphics_enter e = { .screen = s->id, .user = between(1, 3), .name = "tester" };
+		screen_enter(s, &e);
+		return;
+	}
+	struct seat *seat = seat_find(s, between(1, 2));
+	if(one_in(3)){
+		const console_keypress k = { .keymasks = rand() & 0x3F, .key = one_in(2) ? between(0xE0, 0xE7) : between(0, 0x65), .state = between(0, 2) };
+		seat_key(s, seat, &k);
+	}else{
+		const console_pointer p = {
+			.buttons = one_in(2) ? seat->buttons : (u32)between(0, 7) | (one_in(20) ? (u32)rand() : 0),
+			.x = one_in(50) ? rand() - rand() : between(-90, 90), .y = one_in(50) ? rand() - rand() : between(-90, 90),
+			.wheel = one_in(9) ? rand() - rand() : 0, .sideways = one_in(9) ? 120 : 0,
+		};
+		seat_pointer(s, seat, &p);
+	}
+}
+
+static void other_step(void){
+	for(u32 i = 0; i < SCREENS; i++){
+		if(busy[i] && one_in(2)){
+			busy[i] = false;
+			screen_done(screen_find(i + 1));
+		}
+	}
+	for(int i = 0; i < SESSIONS; i++){
+		struct model *m = &models[i];
+		while(m->cap != 0 && m->waiting > 0 && !one_in(5)){
+			graphics_packet taken = { GRAPHICS_TAKEN, 0 };
+			graphics_data *p = malloc(sizeof(taken));
+			memcpy(p, &taken, sizeof(taken));
+			m->waiting--;
+			session_packet(session_find((cap_id){ m->cap }), p, sizeof(taken));
+			free(p);
+		}
+	}
+}
+
+int main(int argc, char **argv){
+	if(argc != 3) return 2;
+	srand(atoi(argv[1]));
+	for(u32 i = 0; i < SCREENS; i++){
+		const graphics_screen gs = { .screen = i + 1, .width = WIDTH, .height = HEIGHT };
+		screen_add(&gs, (cap_id){ i + 1 });
+	}
+	for(int time = 0; time < atoi(argv[2]); time++){
+		if(one_in(4)) session_step(between(0, SESSIONS - 1));
+		else console_step();
+		other_step();
+		seats_look();
+		sessions_check();
+		screens_draw();
+	}
+	for(int i = 0; i < SESSIONS; i++) if(models[i].cap != 0){
+		models[i].damaged = true;
+		session_gone(session_find((cap_id){ models[i].cap }));
+	}
+	printf("GE: PASS (%u of their windows were right, and it said %u things to them)\n", (unsigned)frames_checked, (unsigned)messages_seen);
+	return 0;
+}

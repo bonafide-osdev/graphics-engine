@@ -14,8 +14,15 @@
 struct rect {
 	int x, y, width, height;
 };
+// The smallest that has all of both
+struct rect rect_join(struct rect a, struct rect b);
+bool rect_overlap(struct rect a, struct rect b);
+bool rect_has(struct rect r, int x, int y);
+// Can this be used with others without its numbers getting too large ?
+bool rect_sane(struct rect r);
 
 struct screen;
+struct window;
 
 // ---- seat.c: a keyboard and mouse that someone uses together ----
 struct seat {
@@ -24,6 +31,16 @@ struct seat {
 	int x, y; // where its pointer is
 	u32 buttons;
 	u8 held[256 / 8]; // which keys are (a bit for each)
+	u8 sent[256 / 8]; // and which of those its window knows about
+	u32 locks; // CONSOLE_KP_CAPS_LOCK and CONSOLE_KP_NUM_LOCK
+	struct window *focus; // its keys are for this (NULL: nothing)
+	struct window *over; // its pointer's in this (or it was, and a button that was pressed there still is)
+	u32 pressed; // which buttons that knows about
+	int press_x, press_y; // where the first of those was pressed
+	struct window *drag; // it's moving this, or changing its size
+	u32 drag_edges; // (0: moving)
+	int drag_x, drag_y; // where the pointer was when that started
+	struct rect drag_from; // and where the window was
 };
 
 // (NULL: no memory)
@@ -31,7 +48,11 @@ struct seat *seat_find(struct screen *s, u32 id);
 void seat_key(struct screen *s, struct seat *seat, const console_keypress *key);
 void seat_pointer(struct screen *s, struct seat *seat, const console_pointer *pointer);
 // The console has the screen again, so nothing's held
-void seat_leave(struct seat *seat);
+void seat_leave(struct screen *s, struct seat *seat);
+// Someone's looking at the screen. same: it's who it was before
+void seats_enter(struct screen *s, bool same);
+// The windows have changed (or whose they are), so it could be somewhere else
+void seats_look(void);
 // Where a pointer is drawn
 struct rect seat_pointer_rect(const struct seat *seat);
 // Draw that. at: where on the screen the picture's top left is
@@ -54,12 +75,17 @@ struct screen {
 	struct rect damage[GRAPHICS_RECTS]; // what has to be drawn again
 	int damage_count;
 	struct seat *seats;
+	bool used; // has anyone looked at it ?
 	u32 user; // who's looking at it
 	char name[32];
 };
 
 struct screen *screen_find(u32 id);
 struct screen *screen_of_driver(cap_id driver);
+// Every one. after: NULL for the first
+struct screen *screen_next(struct screen *after);
+// Those that this user is looking at, or was the last to
+struct screen *screen_of_user(struct screen *after, u32 user);
 void screen_add(const graphics_screen *gs, cap_id driver);
 void screen_driver_gone(struct screen *s);
 void screen_enter(struct screen *s, const graphics_enter *enter);
@@ -74,6 +100,7 @@ void screens_draw(void);
 
 // ---- desktop.c: what's on it ----
 // Draw all that's in this part of the screen: the picture's top left is there
+int desktop_bar_height(const struct screen *s);
 void desktop_draw(const struct screen *s, const draw_picture *on, int at_x, int at_y);
 
 #endif

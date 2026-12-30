@@ -10,7 +10,7 @@
 #include "extra/diag.h"
 #include "auth/auth.h"
 
-#include "ge.h"
+#include "session.h"
 
 // Any of the packets that auth, the console or a screen's driver sends
 union packet {
@@ -21,6 +21,8 @@ union packet {
 	graphics_key key;
 	graphics_pointer pointer;
 	graphics_show_packet show;
+	graphics_data data;
+	u8 room[sizeof(graphics_data) + GRAPHICS_DATA_MAX];
 	struct {
 		auth_packet header;
 		auth_service_cap client;
@@ -29,11 +31,10 @@ union packet {
 
 static cap_id the_console = { CAP_ALL };
 
-// Only the system can use this: whoever does sees all of the keys
+// Only the system can be the console, as whoever is sees all of the keys. A user's program is a session
 static void client_add(const auth_service_cap *client){
 	if(client->user != 0){
-		printf("GE: a program of user %u's can't use this\n", (unsigned)client->user);
-		cap_destroy(client->cap);
+		session_add(client->cap, client->user);
 		return;
 	}
 	if(the_console.id != CAP_ALL){
@@ -68,6 +69,7 @@ static void from_console(const union packet *p, size_t size, cap_id cap){
 
 static void handle_message(cap_id from, const union packet *p, size_t size, cap_id cap){
 	struct screen *s = screen_of_driver(from);
+	struct session *n = session_find(from);
 	if(from.id == auth_get_cap().id){
 		if(size == sizeof(p->auth) && p->header.type == AUTH_SERVICE_CAP){
 			client_add(&p->auth.client);
@@ -76,18 +78,30 @@ static void handle_message(cap_id from, const union packet *p, size_t size, cap_
 		from_console(p, size, cap);
 	}else if(s != NULL && size == sizeof(p->show) && p->header.type == GRAPHICS_SHOW){
 		screen_done(s);
+	}else if(n != NULL){
+		session_packet(n, &p->data, size);
 	}
 }
 
 static void cap_gone(cap_id cap){
 	struct screen *s = screen_of_driver(cap);
+	struct session *n = session_find(cap);
 	if(s != NULL){
 		screen_driver_gone(s); // (the console says if it's back)
+	}else if(n != NULL){
+		session_gone(n);
 	}else if(cap.id == the_console.id){
 		printf("GE: the console has gone\n");
 		cap_destroy(cap);
 		the_console.id = CAP_ALL;
 	}
+}
+
+// What anything could need
+static void after(void){
+	seats_look();
+	sessions_check(); // (last, as any of those could have found that one's gone)
+	screens_draw();
 }
 
 int main(void){
@@ -103,9 +117,10 @@ int main(void){
 		const size_t size = ipc_recv(&from, &p, sizeof(p), &cap, 1, true);
 		if(size >= sizeof(p.header)){
 			handle_message(from, &p, size, cap);
-			screens_draw();
+			after();
 		}else if(size == 0 && from.id != CAP_ALL){
 			cap_gone(from);
+			after();
 		}else{
 			yield(); // (NPM's doesn't wait)
 		}

@@ -7,25 +7,84 @@
 
 #include "string.h"
 
-#include "ge.h"
+#include "session.h"
 
 #define BACKGROUND DRAW_RGB(0x2B, 0x4C, 0x6F)
 #define BAR DRAW_RGB(0x20, 0x20, 0x20)
 #define BAR_TEXT DRAW_RGB(0xE0, 0xE0, 0xE0)
 #define BAR_SPACE 4 // (above and below its text)
+#define FRAME DRAW_RGB(0x70, 0x70, 0x70)
+#define FRAME_ACTIVE DRAW_RGB(0x1E, 0x82, 0x6E) // (the one that the keys are for)
+#define TITLE_TEXT DRAW_RGB(0xF0, 0xF0, 0xF0)
+
+int desktop_bar_height(const struct screen *s){
+	return s->font->height + 2 * BAR_SPACE;
+}
 
 // The bar at the bottom says who it's for
 static void draw_bar(const struct screen *s, const draw_picture *on, int at_x, int at_y){
 	static const char help[] = "F1: the console";
-	const int height = s->font->height + 2 * BAR_SPACE, top = s->height - height - at_y, width = s->font->width;
+	const int height = desktop_bar_height(s), top = s->height - height - at_y, width = s->font->width;
 	draw_fill(on, 0, top, on->width, height, BAR);
 	draw_text(on, s->font, width - at_x, top + BAR_SPACE, s->name, strlen(s->name), BAR_TEXT, BAR);
 	const int length = sizeof(help) - 1;
 	draw_text(on, s->font, s->width - (length + 1) * width - at_x, top + BAR_SPACE, help, length, BAR_TEXT, BAR);
 }
 
+static void draw_frame(const struct screen *s, const struct window *w, const draw_picture *on, int at_x, int at_y){
+	const struct rect g = window_geometry(w);
+	const int title = window_title_height(s), edge = w->full ? 0 : WINDOW_EDGE;
+	const int x = w->x - at_x, y = w->y - at_y, width = s->font->width;
+	const draw_colour colour = w->active ? FRAME_ACTIVE : FRAME;
+	draw_fill(on, x - edge, y - title - edge, g.width + 2 * edge, title + edge, colour);
+	draw_fill(on, x - edge, y, edge, g.height + edge, colour);
+	draw_fill(on, x + g.width, y, edge, g.height + edge, colour);
+	draw_fill(on, x, y + g.height, g.width, edge, colour);
+	const int room = g.width / width - 1, length = strlen(w->title);
+	if(room > 0){
+		draw_text(on, s->font, x + width / 2, y - title + 4, w->title, (length < room) ? length : room, TITLE_TEXT, colour);
+	}
+}
+
+static void draw_parts(const struct window *w, const draw_picture *on, int at_x, int at_y, int deep){
+	int x, y;
+	if(!window_place(w, &x, &y)){
+		return;
+	}
+	if(w->see_through){
+		draw_blend(on, x - at_x, y - at_y, &w->picture, 0, 0, w->picture.width, w->picture.height);
+	}else{
+		draw_copy(on, x - at_x, y - at_y, &w->picture, 0, 0, w->picture.width, w->picture.height);
+	}
+	for(const struct window *part = w->session->windows; part != NULL && deep < 8; part = part->next){
+		if(part->parent == w->id){
+			draw_parts(part, on, at_x, at_y, deep + 1);
+		}
+	}
+}
+
+// Is this window all that can be seen there (but for its parts) ?
+static bool covers(const struct window *w, struct rect r){
+	int x, y;
+	return !w->see_through && window_place(w, &x, &y) && r.x >= x && r.y >= y &&
+		r.x + r.width <= x + (int)w->picture.width && r.y + r.height <= y + (int)w->picture.height;
+}
+
 void desktop_draw(const struct screen *s, const draw_picture *on, int at_x, int at_y){
-	draw_fill(on, 0, 0, on->width, on->height, BACKGROUND);
+	const struct rect all = { at_x, at_y, on->width, on->height };
+	const struct window *from = window_front(s->user);
+	while(from != NULL && !covers(from, all)){
+		from = window_behind(from);
+	}
+	if(from == NULL){
+		draw_fill(on, 0, 0, on->width, on->height, BACKGROUND);
+	}
+	for(const struct window *w = (from != NULL) ? from : window_back(s->user); w != NULL; w = window_before(w)){
+		if(w->framed){
+			draw_frame(s, w, on, at_x, at_y);
+		}
+		draw_parts(w, on, at_x, at_y, 0);
+	}
 	draw_bar(s, on, at_x, at_y);
 	for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
 		seat_draw(seat, on, at_x, at_y);
