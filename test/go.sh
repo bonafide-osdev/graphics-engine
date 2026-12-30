@@ -11,6 +11,6 @@ echo '#include <stdio.h>' > "$3/include/extra/diag.h"
 gcc -std=gnu99 -O1 -g -Wall -Wextra -Wshadow -Wvla -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
 	-I"$3/include" -I"$here/.." -I"$2" -idirafter "$1" -o "$3/test" "$here/test.c" "$2/picture.c" "$2/text.c" \
 	"$here/../screen.c" "$here/../seat.c" "$here/../desktop.c" "$here/../rect.c" "$here/../session.c" \
-	"$here/../reader.c" "$here/../windows.c" "$here/../evdev.c"
+	"$here/../reader.c" "$here/../windows.c" "$here/../evdev.c" "$here/../login.c"
 "$3/test" "${4:-1}" "${5:-200000}" > "$3/log" || { tail -n 20 "$3/log"; exit 1; }
 tail -n 1 "$3/log"

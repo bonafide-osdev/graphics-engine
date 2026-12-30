@@ -5,6 +5,7 @@
 
 // What's on a screen, from the back to the front
 
+#include "stdio.h"
 #include "string.h"
 
 #include "session.h"
@@ -23,14 +24,23 @@ int desktop_bar_height(const struct screen *s){
 // The bar at the bottom says who it's for
 static void draw_bar(const struct screen *s, const draw_picture *on, int at_x, int at_y){
 	static const char usual[] = "Alt-F2: start a program   F1: the console", mouse[] = "Click with the mouse that goes with that keyboard";
+	static const char several[] = "Alt-F6: log in or out   Alt-F2: start a program   F1: the console";
 	const struct seat *waiting = s->seats;
 	while(waiting != NULL && !waiting->waiting){
 		waiting = waiting->next;
 	}
-	const char *help = (waiting != NULL) ? mouse : usual;
+	const char *help = (waiting != NULL) ? mouse : (s->seats != NULL && s->seats->next != NULL) ? several : usual;
 	const int height = desktop_bar_height(s), top = s->height - height - at_y, width = s->font->width;
 	draw_fill(on, 0, top, on->width, height, BAR);
-	draw_text(on, s->font, width - at_x, top + BAR_SPACE, s->name, strlen(s->name), BAR_TEXT, BAR);
+	int x = width - at_x;
+	draw_text(on, s->font, x, top + BAR_SPACE, s->name, strlen(s->name), BAR_TEXT, BAR);
+	x += (strlen(s->name) + 2) * width;
+	for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
+		if(seat->user != 0){ // (each in its colour)
+			draw_text(on, s->font, x, top + BAR_SPACE, seat->name, strlen(seat->name), DRAW_RGB(255, 255, 255), seat_colour(seat));
+			x += (strlen(seat->name) + 2) * width;
+		}
+	}
 	const int length = strlen(help);
 	draw_text(on, s->font, s->width - (length + 1) * width - at_x, top + BAR_SPACE, help, length, BAR_TEXT, BAR);
 }
@@ -61,9 +71,11 @@ static void draw_frame(const struct screen *s, const struct window *w, const dra
 		draw_fill(on, left + i, top, 2, 1, TITLE_TEXT);
 		draw_fill(on, left + size - 1 - i, top, 2, 1, TITLE_TEXT);
 	}
-	const int room = (g.width - box.width) / width - 1, length = strlen(w->title);
+	char text[sizeof(w->title) + sizeof(s->name) + 2];
+	snprintf(text, sizeof(text), "%s%s%s", screen_is_shared(s) ? screen_name_of(s, w->session->user) : "", screen_is_shared(s) ? ": " : "", w->title);
+	const int room = (g.width - box.width) / width - 1, length = strlen(text);
 	if(room > 0){
-		draw_text(on, s->font, x + width / 2, y - title + 4, w->title, (length < room) ? length : room, TITLE_TEXT, colour);
+		draw_text(on, s->font, x + width / 2, y - title + 4, text, (length < room) ? length : room, TITLE_TEXT, colour);
 	}
 }
 
@@ -93,20 +105,23 @@ static bool covers(const struct window *w, struct rect r){
 
 void desktop_draw(const struct screen *s, const draw_picture *on, int at_x, int at_y){
 	const struct rect all = { at_x, at_y, on->width, on->height };
-	const struct window *from = window_front(s->user);
+	const struct window *from = window_front(s, EVERYONE);
 	while(from != NULL && !covers(from, all)){
-		from = window_behind(from);
+		from = window_behind(s, EVERYONE, from);
 	}
 	if(from == NULL){
 		draw_fill(on, 0, 0, on->width, on->height, BACKGROUND);
 	}
-	for(const struct window *w = (from != NULL) ? from : window_back(s->user); w != NULL; w = window_before(w)){
+	for(const struct window *w = (from != NULL) ? from : window_back(s, EVERYONE); w != NULL; w = window_before(s, EVERYONE, w)){
 		if(w->framed){
 			draw_frame(s, w, on, at_x, at_y);
 		}
 		draw_parts(w, on, at_x, at_y, 0);
 	}
 	draw_bar(s, on, at_x, at_y);
+	for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
+		login_draw(s, seat, on, at_x, at_y);
+	}
 	for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
 		seat_draw(seat, on, at_x, at_y);
 	}

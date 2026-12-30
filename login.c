@@ -1,0 +1,139 @@
+//              ---- login.c ----
+// this source code (making up part of the graphics engine)
+// is copyright 2026 Scott Parlane
+// SPDX-License-Identifier: GPL-3.0-only
+
+// A small window of our own, for someone to log in at one seat. No program ever sees what's typed there. (A program could draw
+// something like it, but it can't make one open: that's only alt and F6)
+
+#include "stdlib.h"
+#include "string.h"
+#include "sys/os.h"
+#include "extra/diag.h"
+#include "auth/auth.h"
+#include "con/keys.h"
+
+#include "session.h"
+
+#define PAPER DRAW_RGB(0xE8, 0xE8, 0xE4)
+#define BOX DRAW_RGB(0xFF, 0xFF, 0xFF)
+#define INK DRAW_RGB(0x18, 0x18, 0x18)
+#define TITLE_TEXT DRAW_RGB(0xF0, 0xF0, 0xF0)
+#define COLUMNS 48
+#define ROWS 7 // (with the title)
+#define FIELD_AT 11 // which column they start at
+#define FIELD 34 // and how much of them can be seen
+
+struct login {
+	bool on_password; // which one is being typed
+	bool wrong; // the last was
+	char name[32];
+	char password[64];
+};
+
+struct rect login_rect(const struct screen *s, const struct seat *seat){
+	if(seat->login == NULL){
+		return (struct rect){ 0, 0, 0, 0 };
+	}
+	const int width = COLUMNS * s->font->width, height = ROWS * s->font->height;
+	const int slot = (seat->id - 1) % 3; // (so each can be seen, if there are a few)
+	return (struct rect){ (s->width - width) / 2, s->height / 8 + slot * (height + s->font->height), width, height };
+}
+
+bool login_at(const struct screen *s, int x, int y){
+	const struct seat *seat = s->seats;
+	while(seat != NULL && !rect_has(login_rect(s, seat), x, y)){
+		seat = seat->next;
+	}
+	return seat != NULL;
+}
+
+void login_open(struct screen *s, struct seat *seat){
+	if(seat->login == NULL && (seat->login = calloc(1, sizeof(struct login))) != NULL){
+		screen_damage(s, login_rect(s, seat));
+	}
+}
+
+void login_close(struct screen *s, struct seat *seat){
+	if(seat->login != NULL){
+		screen_damage(s, login_rect(s, seat));
+		for(volatile char *c = seat->login->password; c < seat->login->password + sizeof(seat->login->password); c++){
+			*c = '\0'; // (volatile, or the compiler can leave this out)
+		}
+		free(seat->login);
+		seat->login = NULL;
+	}
+}
+
+static void check(struct screen *s, struct seat *seat){
+	struct login *l = seat->login;
+	const u32 user = auth_check_user(l->name, l->password);
+	if(user != 0){
+		char name[sizeof(l->name)];
+		memcpy(name, l->name, sizeof(name));
+		login_close(s, seat);
+		seat_user_is(s, seat, user, name);
+		return;
+	}
+	memset(l->password, 0, sizeof(l->password));
+	l->wrong = true;
+}
+
+void login_key(struct screen *s, struct seat *seat, const console_keypress *key){
+	struct login *l = seat->login;
+	char *field = l->on_password ? l->password : l->name;
+	const size_t length = strlen(field), most = (l->on_password ? sizeof(l->password) : sizeof(l->name)) - 1;
+	const bool again = key->state == CONSOLE_KEY_AGAIN;
+	screen_damage(s, login_rect(s, seat));
+	if(key->key == KEY_ESCAPE){
+		login_close(s, seat);
+		seat_user_is(s, seat, seat->user, seat->name);
+	}else if((key->key == KEY_TAB || (key->value == '\n' && !l->on_password)) && !again){
+		l->on_password = !l->on_password;
+	}else if(key->value == '\n' && !again){
+		check(s, seat);
+	}else if(key->value == '\b'){
+		field[(length > 0) ? length - 1 : 0] = '\0';
+	}else if(key->value >= ' ' && key->value < 0x7F && length < most && !(key->keymasks & (CONSOLE_KP_CTRL | CONSOLE_KP_ALT))){
+		field[length] = key->value;
+		field[length + 1] = '\0';
+		l->wrong = false;
+	}
+}
+
+static void text(const struct screen *s, const draw_picture *on, int x, int y, const char *what, draw_colour colour, draw_colour behind){
+	draw_text(on, s->font, x, y, what, strlen(what), colour, behind);
+}
+
+static void draw_field(const struct screen *s, const draw_picture *on, int x, int y, const char *what, bool hide, bool typing){
+	const int width = s->font->width, height = s->font->height;
+	const size_t length = strlen(what), from = (length < FIELD) ? 0 : length - FIELD + 1; // (the end's what matters)
+	char seen[FIELD + 1];
+	strcpy(seen, what + from);
+	if(hide){
+		memset(seen, '*', length - from);
+	}
+	draw_fill(on, x - 3, y - 3, FIELD * width + 6, height + 6, BOX);
+	text(s, on, x, y, seen, INK, BOX);
+	if(typing){
+		draw_fill(on, x + (int)(length - from) * width, y, 2, height, INK);
+	}
+}
+
+void login_draw(const struct screen *s, const struct seat *seat, const draw_picture *on, int at_x, int at_y){
+	const struct login *l = seat->login;
+	if(l == NULL){
+		return;
+	}
+	const struct rect r = login_rect(s, seat);
+	const int width = s->font->width, height = s->font->height, x = r.x - at_x, y = r.y - at_y;
+	const draw_colour colour = seat_colour(seat);
+	draw_fill(on, x, y, r.width, r.height, colour);
+	draw_fill(on, x + 2, y + height + 4, r.width - 4, r.height - height - 6, PAPER);
+	text(s, on, x + width, y + 2, "Log in, for this keyboard and mouse", TITLE_TEXT, colour);
+	text(s, on, x + width, y + 2 * height, "Name:", INK, PAPER);
+	draw_field(s, on, x + FIELD_AT * width, y + 2 * height, l->name, false, !l->on_password);
+	text(s, on, x + width, y + 3 * height + height / 2, "Password:", INK, PAPER);
+	draw_field(s, on, x + FIELD_AT * width, y + 3 * height + height / 2, l->password, true, l->on_password);
+	text(s, on, x + width, y + 5 * height + height / 4, l->wrong ? "Sorry, that's not right" : "Enter logs in, and Escape closes this", INK, PAPER);
+}

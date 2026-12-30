@@ -24,33 +24,33 @@ struct window *window_find(const struct session *n, u32 id){
 	return w;
 }
 
-static struct window *next_of(struct window *w, u32 user){
-	while(w != NULL && (w->session->user != user || w->picture.pixels == NULL)){
+static struct window *next_of(struct window *w, const struct screen *s, u32 user){
+	while(w != NULL && (w->picture.pixels == NULL || !((user == EVERYONE) ? screen_has(s, w->session->user) : w->session->user == user))){
 		w = w->behind;
 	}
 	return w;
 }
 
-struct window *window_front(u32 user){
-	return next_of(front, user);
+struct window *window_front(const struct screen *s, u32 user){
+	return next_of(front, s, user);
 }
 
-struct window *window_behind(const struct window *w){
-	return next_of(w->behind, w->session->user);
+struct window *window_behind(const struct screen *s, u32 user, const struct window *w){
+	return next_of(w->behind, s, user);
 }
 
 // (there are few enough of them)
-struct window *window_back(u32 user){
+struct window *window_back(const struct screen *s, u32 user){
 	struct window *last = NULL;
-	for(struct window *w = window_front(user); w != NULL; w = window_behind(w)){
+	for(struct window *w = window_front(s, user); w != NULL; w = window_behind(s, user, w)){
 		last = w;
 	}
 	return last;
 }
 
-struct window *window_before(const struct window *w){
+struct window *window_before(const struct screen *s, u32 user, const struct window *w){
 	struct window *last = NULL;
-	for(struct window *each = window_front(w->session->user); each != NULL && each != w; each = window_behind(each)){
+	for(struct window *each = window_front(s, user); each != NULL && each != w; each = window_behind(s, user, each)){
 		last = each;
 	}
 	return last;
@@ -561,7 +561,10 @@ static struct window *part_at(struct window *w, int x, int y, int deep){
 }
 
 struct hit window_at(const struct screen *s, int x, int y){
-	for(struct window *w = window_front(s->user); w != NULL; w = window_behind(w)){
+	if(login_at(s, x, y)){ // (they're in front of them all)
+		return (struct hit){ NULL, hit_inside, 0 };
+	}
+	for(struct window *w = window_front(s, EVERYONE); w != NULL; w = window_behind(s, EVERYONE, w)){
 		struct window *part = part_at(w, x, y, 0);
 		if(part != NULL){
 			return (struct hit){ part, hit_inside, 0 };

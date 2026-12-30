@@ -33,9 +33,36 @@ struct screen *screen_of_driver(cap_id driver){
 	return s;
 }
 
+bool screen_has(const struct screen *s, u32 user){
+	const struct seat *seat = s->seats;
+	if(!s->used || s->user == user){
+		return s->used;
+	}
+	while(seat != NULL && seat->user != user){
+		seat = seat->next;
+	}
+	return seat != NULL && user != 0;
+}
+
+const char *screen_name_of(const struct screen *s, u32 user){
+	const struct seat *seat = s->seats;
+	while(user != s->user && seat != NULL && seat->user != user){
+		seat = seat->next;
+	}
+	return (user == s->user || seat == NULL) ? s->name : seat->name;
+}
+
+bool screen_is_shared(const struct screen *s){
+	const struct seat *seat = s->seats;
+	while(seat != NULL && seat_user(s, seat) == s->user){
+		seat = seat->next;
+	}
+	return seat != NULL;
+}
+
 struct screen *screen_of_user(struct screen *after, u32 user){
 	struct screen *s = (after == NULL) ? screens : after->next;
-	while(s != NULL && (s->user != user || !s->used)){
+	while(s != NULL && !screen_has(s, user)){
 		s = s->next;
 	}
 	return s;

@@ -43,6 +43,10 @@ struct seat {
 	struct rect drag_from; // and where the window was
 	bool waiting; // it hasn't got a mouse yet
 	struct window *closing; // its close box was pressed, and the button still is
+	u32 user; // who logged in here (0: nobody, so it's whoever the screen is for)
+	char name[32];
+	struct login *login; // someone is (NULL: no)
+	u32 turn; // it goes up each time that any of the screen's seats do something, so the latest has the most
 };
 
 // (NULL: no memory)
@@ -57,12 +61,25 @@ void seat_pointer(struct screen *s, struct seat *seat, const console_pointer *po
 void seat_leave(struct screen *s, struct seat *seat);
 // Someone's looking at the screen. same: it's who it was before
 void seats_enter(struct screen *s, bool same);
+// This is who's logged in there now. (0: nobody is)
+void seat_user_is(struct screen *s, struct seat *seat, u32 user, const char *name);
+// Whose windows it can use
+u32 seat_user(const struct screen *s, const struct seat *seat);
 // The windows have changed (or whose they are), so it could be somewhere else
 void seats_look(void);
 // Where a pointer is drawn
 struct rect seat_pointer_rect(const struct seat *seat);
 // Draw that. at: where on the screen the picture's top left is
 void seat_draw(const struct seat *seat, const draw_picture *on, int at_x, int at_y);
+
+// ---- login.c: a window of ours for someone to log in at a seat ----
+void login_open(struct screen *s, struct seat *seat);
+void login_close(struct screen *s, struct seat *seat);
+void login_key(struct screen *s, struct seat *seat, const console_keypress *key);
+void login_draw(const struct screen *s, const struct seat *seat, const draw_picture *on, int at_x, int at_y);
+struct rect login_rect(const struct screen *s, const struct seat *seat);
+// Is any of them here ?
+bool login_at(const struct screen *s, int x, int y);
 
 // ---- screen.c: getting what's drawn onto a screen ----
 struct screen {
@@ -81,9 +98,9 @@ struct screen {
 	struct rect damage[GRAPHICS_RECTS]; // what has to be drawn again
 	int damage_count;
 	struct seat *seats;
-	u32 last_seat; // the last that did something
+	u32 turn; // (for the next seat that does something)
 	bool used; // has anyone looked at it ?
-	u32 user; // who's looking at it
+	u32 user; // who's looking at it. (Others can be too: see seat.user)
 	char name[32];
 };
 
@@ -91,7 +108,12 @@ struct screen *screen_find(u32 id);
 struct screen *screen_of_driver(cap_id driver);
 // Every one. after: NULL for the first
 struct screen *screen_next(struct screen *after);
-// Those that this user is looking at, or was the last to
+// Is this one of those who are looking at it (or were the last to) ?
+bool screen_has(const struct screen *s, u32 user);
+const char *screen_name_of(const struct screen *s, u32 user);
+// Is there more than one ?
+bool screen_is_shared(const struct screen *s);
+// Those that this user is
 struct screen *screen_of_user(struct screen *after, u32 user);
 void screen_add(const graphics_screen *gs, cap_id driver);
 void screen_driver_gone(struct screen *s);

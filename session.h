@@ -110,12 +110,13 @@ void windows_gone(struct session *n);
 #define WINDOW_EDGE 4 // how wide its edges are
 #define WINDOW_CORNER 16 // and how much of the ends of those are for both directions
 
-// The front one of this user's (NULL: they have none). And the next
-struct window *window_front(u32 user);
-struct window *window_behind(const struct window *w);
+// The front one of this user's (NULL: they have none), and the next. (EVERYONE: any that this screen shows)
+#define EVERYONE 0
+struct window *window_front(const struct screen *s, u32 user);
+struct window *window_behind(const struct screen *s, u32 user, const struct window *w);
 // The other way: the one at the back, and the next before that
-struct window *window_back(u32 user);
-struct window *window_before(const struct window *w);
+struct window *window_back(const struct screen *s, u32 user);
+struct window *window_before(const struct screen *s, u32 user, const struct window *w);
 void window_raise(struct window *w);
 // Where its picture is on the desktop. false: it isn't shown
 bool window_place(const struct window *w, int *x, int *y);
@@ -141,7 +142,7 @@ struct window *window_find(const struct session *n, u32 id);
 #define EDGE_LEFT 4
 #define EDGE_RIGHT 8
 
-// What's at this place, of this user's ?
+// What's at this place on the screen ?
 struct hit {
 	struct window *window; // (NULL: nothing)
 	enum { hit_inside, hit_title, hit_close, hit_edge } part;
