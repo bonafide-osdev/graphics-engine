@@ -229,7 +229,7 @@ static void say_wheel(const struct seat *seat, const console_pointer *pointer){
 // What is it in now ?
 static void look(const struct screen *s, struct seat *seat, bool moved){
 	const struct hit hit = window_at(s, seat->x, seat->y);
-	struct window *w = (seat->pressed != 0) ? seat->over : (seat->drag == NULL && hit.part == hit_inside) ? hit.window : NULL;
+	struct window *w = (seat->pressed != 0) ? seat->over : (seat->drag == NULL && seat->closing == NULL && hit.part == hit_inside) ? hit.window : NULL;
 	if(w == seat->over){
 		if(moved && w != NULL){
 			say_pointer(seat, XWM_PTR_MOTION);
@@ -294,11 +294,21 @@ static void drag_end(struct seat *seat){
 	}
 }
 
+// The button that pressed a close box isn't any more. (Moving away from it first is a way not to)
+static void close_end(const struct screen *s, struct seat *seat){
+	struct window *w = seat->closing;
+	const struct hit hit = window_at(s, seat->x, seat->y);
+	seat->closing = NULL;
+	if(w != NULL && hit.window == w && hit.part == hit_close){
+		window_close(w);
+	}
+}
+
 static void press(const struct screen *s, struct seat *seat, int button){
 	const struct hit hit = window_at(s, seat->x, seat->y);
 	const bool alt = has_bit(seat->held, KEY_LEFT_ALT);
 	struct window *w = whole(hit.window);
-	if(seat->drag != NULL){
+	if(seat->drag != NULL || seat->closing != NULL){
 		return;
 	}
 	if(seat->pressed != 0){ // (it's all for the window that the first was in)
@@ -312,7 +322,9 @@ static void press(const struct screen *s, struct seat *seat, int button){
 	seat->press_y = seat->y;
 	window_raise(w);
 	set_focus(seat, w);
-	if(button == 0 && (hit.part == hit_title || (alt && hit.part == hit_inside))){
+	if(button == 0 && hit.part == hit_close){
+		seat->closing = w;
+	}else if(button == 0 && (hit.part == hit_title || (alt && hit.part == hit_inside))){
 		drag_start(seat, w, 0);
 	}else if(button == 0 && hit.part == hit_edge){
 		drag_start(seat, w, hit.edges);
@@ -352,6 +364,7 @@ void seat_pointer(struct screen *s, struct seat *seat, const console_pointer *po
 			say_button(seat, i, false);
 		}else if(i == 0){
 			drag_end(seat);
+			close_end(s, seat);
 		}
 	}
 	if((pointer->wheel != 0 || pointer->sideways != 0) && seat->over != NULL){
@@ -380,6 +393,7 @@ void seat_leave(struct screen *s, struct seat *seat){
 	(void)s;
 	release_all(seat);
 	drag_end(seat);
+	seat->closing = NULL;
 	if(seat->over != NULL){
 		say_pointer(seat, XWM_PTR_LEAVE);
 		seat->over = NULL;
@@ -400,6 +414,9 @@ void seats_forget(const struct window *w){
 			}
 			if(seat->drag == w){
 				seat->drag = NULL;
+			}
+			if(seat->closing == w){
+				seat->closing = NULL;
 			}
 			if(seat->focus == w){
 				seat->focus = NULL;

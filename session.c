@@ -137,11 +137,13 @@ void sessions_output(u32 user, int width, int height){
 bool session_hello(struct session *n, const struct xwm_hello *hello){
 	const struct xwm_attach_ack ack = { XWM_PROTOCOL_VERSION };
 	const struct xwm_viewer_features features = { XWM_VIEWER_FEATURE_SSD };
-	// (only the newest has whole windows that aren't compressed)
-	if(n->attached || xwm_agree_version(XWM_FRAME_BANDS_VERSION, XWM_PROTOCOL_VERSION, hello->min_version, hello->version) == 0){
+	// (older ones don't have whole windows that aren't compressed)
+	const u32 version = xwm_agree_version(XWM_FRAME_BANDS_VERSION, XWM_PROTOCOL_VERSION, hello->min_version, hello->version);
+	if(n->attached || version == 0){
 		return session_bad(n, "has another version of the protocol");
 	}
 	n->attached = true;
+	n->version = version;
 	session_say(n, XWM_MSG_ATTACH_ACK, &ack, sizeof(ack), false);
 	session_say(n, XWM_MSG_VIEWER_FEATURES, &features, sizeof(features), false);
 	const struct screen *s = screen_of_user(NULL, n->user);

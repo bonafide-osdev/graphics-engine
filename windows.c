@@ -99,6 +99,16 @@ int window_title_height(const struct screen *s){
 	return s->font->height + 8;
 }
 
+struct rect window_close_box(const struct screen *s, const struct window *w){
+	enum { has_close = 28 }; // (the first version of the protocol that does)
+	const struct rect g = window_geometry(w);
+	const int title = window_title_height(s);
+	if(!w->framed || w->parent != 0 || w->session->version < has_close || g.width < 2 * title){ // (it has to be movable too)
+		return (struct rect){ 0, 0, 0, 0 };
+	}
+	return (struct rect){ w->x + g.width - title, w->y - title, title, title };
+}
+
 struct rect window_outside(const struct screen *s, const struct window *w){
 	int x, y;
 	if(!window_place(w, &x, &y)){
@@ -177,6 +187,11 @@ void window_configure(struct window *w){
 			(w->active ? xwm_configure_state_bit(activated) : 0),
 	};
 	session_say(w->session, XWM_MSG_SURFACE_CONFIGURE, &m, sizeof(m), true);
+}
+
+void window_close(struct window *w){
+	const struct xwm_surface_close m = { w->id };
+	session_say(w->session, XWM_MSG_SURFACE_CLOSE, &m, sizeof(m), false);
 }
 
 void window_active(struct window *w, bool active){
@@ -556,7 +571,7 @@ struct hit window_at(const struct screen *s, int x, int y){
 		const int title = w->framed ? window_title_height(s) : 0;
 		const struct rect bar = { w->x, w->y - title, g.width, title };
 		if(rect_has(bar, x, y)){
-			return (struct hit){ w, hit_title, 0 };
+			return (struct hit){ w, rect_has(window_close_box(s, w), x, y) ? hit_close : hit_title, 0 };
 		}
 		const struct rect all = {
 			bar.x - WINDOW_EDGE, bar.y - WINDOW_EDGE, bar.width + 2 * WINDOW_EDGE, title + g.height + 2 * WINDOW_EDGE,

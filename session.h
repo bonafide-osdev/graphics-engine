@@ -44,6 +44,7 @@ struct session {
 	u32 user;
 	bool bad; // it's to be dropped
 	bool attached; // it knows that we're here
+	u32 version; // of the protocol, that we both know
 	int width, height; // the screen that it's been told about
 	struct reader reader;
 	int waiting; // how many packets it hasn't taken yet
@@ -122,9 +123,13 @@ struct rect window_geometry(const struct window *w);
 // All that we draw of it: its picture, and the frame
 struct rect window_outside(const struct screen *s, const struct window *w);
 int window_title_height(const struct screen *s);
+// Where its close box is, at the end of its title (with no size if it hasn't got one)
+struct rect window_close_box(const struct screen *s, const struct window *w);
 void window_move(struct window *w, int x, int y);
 // Ask it to have this size
 void window_resize(struct window *w, int width, int height);
+// Ask it to close: it might not, or might ask something first
+void window_close(struct window *w);
 void window_active(struct window *w, bool active);
 // Say how it is now, after any of those that it has to be told about
 void window_configure(struct window *w);
@@ -139,7 +144,7 @@ struct window *window_find(const struct session *n, u32 id);
 // What's at this place, of this user's ?
 struct hit {
 	struct window *window; // (NULL: nothing)
-	enum { hit_inside, hit_title, hit_edge } part;
+	enum { hit_inside, hit_title, hit_close, hit_edge } part;
 	u32 edges; // (hit_edge) which. (EDGE_*, as xdg_toplevel has them)
 };
 struct hit window_at(const struct screen *s, int x, int y);
