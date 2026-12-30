@@ -41,11 +41,16 @@ struct seat {
 	u32 drag_edges; // (0: moving)
 	int drag_x, drag_y; // where the pointer was when that started
 	struct rect drag_from; // and where the window was
+	bool waiting; // it hasn't got a mouse yet
 	struct window *closing; // its close box was pressed, and the button still is
 };
 
 // (NULL: no memory)
 struct seat *seat_find(struct screen *s, u32 id);
+// The console says that there's another, or not (GRAPHICS_SEAT_*)
+void seat_state(struct screen *s, u32 id, u32 state);
+// Its colour, for its pointer and the window that its keys are for. (The first's are what they'd be if there was only that)
+draw_colour seat_colour(const struct seat *seat);
 void seat_key(struct screen *s, struct seat *seat, const console_keypress *key);
 void seat_pointer(struct screen *s, struct seat *seat, const console_pointer *pointer);
 // The console has the screen again, so nothing's held
@@ -76,6 +81,7 @@ struct screen {
 	struct rect damage[GRAPHICS_RECTS]; // what has to be drawn again
 	int damage_count;
 	struct seat *seats;
+	u32 last_seat; // the last that did something
 	bool used; // has anyone looked at it ?
 	u32 user; // who's looking at it
 	char name[32];
