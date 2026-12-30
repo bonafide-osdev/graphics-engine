@@ -8,8 +8,8 @@
 #ifndef session_h
 #define session_h
 
+#include "graphics/xwm.h"
 #include "ge.h"
-#include "xwm.h"
 
 #define SESSION_PIXELS (64 * 1024 * 1024) // the most memory for a session's windows
 #define SESSION_WINDOWS 256 // the most of those (menus are too)
