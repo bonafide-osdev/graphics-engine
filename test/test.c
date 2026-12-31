@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/mman.h>
 
+#include "sys/os.h"
 #include "session.h"
 #include "libdraw.h"
 #include "con/keys.h"
@@ -28,6 +29,9 @@ static struct model {
 	u32 cap; // (0: there isn't one)
 	bool damaged; // it's said something wrong, so it can be dropped at any time
 	int waiting; // how many packets it has from them
+	u8 *shared; // memory for its pixels
+	bool asked;
+	u32 slot;
 	bool hello, answered;
 	u32 version; // of the protocol
 	struct {
@@ -40,7 +44,7 @@ static struct model {
 } models[SESSIONS];
 static bool busy[SCREENS]; // the screens' drivers
 static u32 next_cap = 1000;
-static u32 messages_seen, frames_checked, closes_seen;
+static u32 messages_seen, frames_checked, closes_seen, slots_used;
 
 static void failed(const char *why){
 	printf("GE: FAIL: %s\n", why);
@@ -61,6 +65,8 @@ static struct model *model_of(u32 cap){
 }
 
 // ---- What the kernel does ----
+static struct { u32 cap, theirs, screen; void *memory; } shared[64]; // (cap 0: it's not in use)
+
 bool get_time(u64 *time){
 	static u64 now = 0;
 	*time = now++;
@@ -69,6 +75,11 @@ bool get_time(u64 *time){
 
 bool cap_destroy(cap_id cap){
 	struct model *m = model_of(cap.id);
+	for(int i = 0; i < 64; i++) if(cap.id != 0 && shared[i].cap == cap.id){
+		if(shared[i].screen) failed("a screen's memory isn't shared any more");
+		free(shared[i].memory);
+		shared[i].cap = shared[i].theirs = 0;
+	}
 	if(m != NULL){
 		if(!m->damaged) failed("a session was dropped, and it hadn't said anything wrong");
 		m->cap = 0;
@@ -76,23 +87,32 @@ bool cap_destroy(cap_id cap){
 	return true;
 }
 
-static struct { u32 cap; void *memory; } shared[64];
-static int shared_count = 0;
+
+u32 process_move(cap_id cap, u32 machine){
+	(void)machine;
+	return (cap.id == 0 && one_in(6)) ? MOVE_NO_MACHINE : MOVE_FAILED;
+}
 
 bool ipmm_create(cap_id cap, cap_id *caps, size_t size){
-	(void)cap;
-	caps[0].id = next_cap++;
-	caps[1].id = next_cap++;
-	shared[shared_count].cap = caps[0].id;
-	shared[shared_count++].memory = calloc(1, size);
-	return true;
+	const bool screen = cap.id <= SCREENS;
+	for(int i = 0; i < 64 && (screen || !one_in(6)); i++) if(shared[i].cap == 0){
+		shared[i].cap = caps[0].id = next_cap++;
+		shared[i].theirs = caps[1].id = next_cap++;
+		shared[i].screen = screen;
+		shared[i].memory = calloc(1, size);
+		return true;
+	}
+	return false;
 }
 
 bool ipmm_details(cap_id cap, pointer *address, size_t *size, bool *endian){
 	(void)endian;
-	for(int i = 0; i < shared_count; i++) if(shared[i].cap == cap.id) *address = (pointer)shared[i].memory;
-	*size = GRAPHICS_STRIP_SIZE;
-	return true;
+	for(int i = 0; i < 64; i++) if(cap.id != 0 && (shared[i].cap == cap.id || shared[i].theirs == cap.id)){
+		*address = (pointer)shared[i].memory;
+		*size = shared[i].screen ? GRAPHICS_STRIP_SIZE : GRAPHICS_SLOT_SIZE * GRAPHICS_SLOTS;
+		return true;
+	}
+	return false;
 }
 
 // Whatever they say has to be in the protocol
@@ -163,6 +183,9 @@ bool ipc_reply(cap_id cap, void *message, size_t size, cap_id *transfer, size_t 
 			}
 			busy[cap.id - 1] = true;
 		}
+	}else if(p->type == GRAPHICS_SHARED){
+		if(!m->asked) failed("it wants to share memory, and wasn't asked");
+		m->shared = graphics_shared_memory(message);
 	}else if(p->type == GRAPHICS_DATA){
 		if(++m->waiting > GRAPHICS_DATA_WAITING) failed("a session has too many packets");
 		if(m->in_size + p->data_length > sizeof(m->in)) failed("too much to say");
@@ -200,6 +223,22 @@ static void send_out(struct model *m){
 		u8 room[sizeof(graphics_data) + GRAPHICS_DATA_MAX];
 	} p;
 	for(size_t at = 0; at < out_size && m->cap != 0;){
+		if(m->shared != NULL && !one_in(3)){
+			const size_t some = one_in(3) ? between(0, 20) : between(1, GRAPHICS_SLOT_SIZE), length = (some < out_size - at) ? some : out_size - at;
+			u8 *slot = m->shared + m->slot * GRAPHICS_SLOT_SIZE;
+			graphics_data *d = malloc(sizeof(graphics_data_shared));
+			const graphics_data_shared s = { { GRAPHICS_DATA_SHARED, sizeof(s) - sizeof(s.header) }, m->slot, length };
+			memcpy(d, &s, sizeof(s));
+			memcpy(slot, out + at, length);
+			session_packet(session_find((cap_id){ m->cap }), d, sizeof(s));
+			if(m->cap != 0 && session_find((cap_id){ m->cap })->shared != NULL) memset(slot, 0x55, length); // (it's ours again)
+			free(d);
+			m->slot = (m->slot + 1) % GRAPHICS_SLOTS;
+			at += length;
+			slots_used++;
+			sessions_check();
+			continue;
+		}
 		size_t size = one_in(3) ? between(0, 20) : between(1, GRAPHICS_DATA_MAX);
 		size = (size < out_size - at) ? size : out_size - at;
 		p.packet.header = (graphics_packet){ GRAPHICS_DATA, size };
@@ -390,6 +429,26 @@ static void session_step(int i){
 		m->version = h.version;
 	}
 	spoil = i == SESSIONS - 1;
+	if(!m->asked && one_in(10)){
+		graphics_data *d = malloc(sizeof(graphics_packet));
+		d->header = (graphics_packet){ GRAPHICS_SHARE, 0 };
+		m->asked = true;
+		session_packet(session_find((cap_id){ m->cap }), d, sizeof(d->header));
+		free(d);
+	}
+	if(spoil && one_in(40)){ // it's outside of the memory, or there isn't any
+		graphics_data *d = malloc(sizeof(graphics_data_shared));
+		const bool far = one_in(2);
+		const graphics_data_shared s = { { GRAPHICS_DATA_SHARED, sizeof(s) - sizeof(s.header) }, far ? GRAPHICS_SLOTS + rand() % 9 : 0, far ? 4 : GRAPHICS_SLOT_SIZE + 1 };
+		memcpy(d, &s, sizeof(s));
+		m->damaged = true;
+		session_packet(session_find((cap_id){ m->cap }), d, sizeof(s));
+		free(d);
+		if(!session_find((cap_id){ m->cap })->bad) failed("it takes what isn't in the memory");
+		sessions_check();
+		out_size = 0;
+		return;
+	}
 	for(int times = between(1, 6); times > 0; times--) add_something(m);
 	if(i == SESSIONS - 1 && one_in(4)){ // this one gets it wrong
 		m->damaged = true;
@@ -606,6 +665,8 @@ int main(int argc, char **argv){
 		models[i].damaged = true;
 		session_gone(session_find((cap_id){ models[i].cap }));
 	}
+	for(int i = 0; i < 64; i++) if(shared[i].cap != 0 && !shared[i].screen) failed("some memory's still shared");
+	if(slots_used == 0) failed("nothing went through shared memory");
 	if(closes_seen == 0 || logins == 0 || launched == 0 || used_shared == 0) failed("no window was asked to close or shared, or nobody logged in");
 	printf("GE: PASS (%u of their windows were right, and it said %u things to them, %u of those to close one)\n",
 		(unsigned)frames_checked, (unsigned)messages_seen, (unsigned)closes_seen);
