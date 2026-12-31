@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 // A small window of our own, for someone to log in at one seat. No program ever sees what's typed there. (A program could draw
-// something like it, but it can't make one open: that's only alt and F6)
+// something like it, but it can't make one open: that's only alt and F6, or if it's locked)
 
 #include "stdlib.h"
 #include "string.h"
@@ -25,6 +25,7 @@
 #define FIELD 34 // and how much of them can be seen
 
 struct login {
+	u32 unlocks; // it's only for the password of this user, who's there (0: it's for anyone to log in)
 	bool on_password; // which one is being typed
 	bool wrong; // the last was
 	char name[32];
@@ -48,8 +49,16 @@ bool box_at(const struct screen *s, int x, int y){
 	return seat != NULL;
 }
 
-void login_open(struct screen *s, struct seat *seat){
+void login_open(struct screen *s, struct seat *seat, bool unlocks){
 	if(seat->login == NULL && (seat->login = calloc(1, sizeof(struct login))) != NULL){
+		struct login *l = seat->login;
+		l->unlocks = unlocks ? seat_user(s, seat) : 0;
+		l->on_password = unlocks;
+		if(unlocks){
+			const char *name = screen_name_of(s, seat_user(s, seat));
+			_Static_assert(sizeof(l->name) == sizeof(s->name) && sizeof(l->name) == sizeof(seat->name), "it fits");
+			memcpy(l->name, name, strlen(name) + 1);
+		}
 		screen_damage(s, box_rect(s, seat));
 	}
 }
@@ -65,14 +74,23 @@ void login_close(struct screen *s, struct seat *seat){
 	}
 }
 
+u32 login_unlocks(const struct seat *seat){
+	return (seat->login != NULL) ? seat->login->unlocks : 0;
+}
+
 static void check(struct screen *s, struct seat *seat){
 	struct login *l = seat->login;
 	const u32 user = auth_check_user(l->name, l->password);
-	if(user != 0){
+	if(user != 0 && user == l->unlocks){
+		unlock_user(s, user); // (this closes, with those of their other seats)
+		return;
+	}
+	if(user != 0 && l->unlocks == 0){
 		char name[sizeof(l->name)];
 		memcpy(name, l->name, sizeof(name));
 		login_close(s, seat);
 		seat_user_is(s, seat, user, name);
+		unlock_user(s, user); // (if it was, at another seat)
 		return;
 	}
 	memset(l->password, 0, sizeof(l->password));
@@ -85,7 +103,12 @@ void login_key(struct screen *s, struct seat *seat, const console_keypress *key)
 	const size_t length = strlen(field), most = (l->on_password ? sizeof(l->password) : sizeof(l->name)) - 1;
 	const bool again = key->state == CONSOLE_KEY_AGAIN;
 	screen_damage(s, box_rect(s, seat));
-	if(key->key == KEY_ESCAPE){
+	if(l->unlocks != 0 && key->key == KEY_F1 + 5 && (key->keymasks & CONSOLE_KP_ALT) && seat->id != 1 && seat->user == 0){
+		login_close(s, seat); // alt and F6: it's someone else
+		login_open(s, seat, false);
+	}else if(l->unlocks != 0 && (key->key == KEY_ESCAPE || key->key == KEY_TAB)){
+		memset(l->password, 0, sizeof(l->password));
+	}else if(key->key == KEY_ESCAPE){
 		login_close(s, seat);
 		seat_user_is(s, seat, seat->user, seat->name);
 	}else if((key->key == KEY_TAB || (key->value == '\n' && !l->on_password)) && !again){
@@ -130,10 +153,12 @@ void login_draw(const struct screen *s, const struct seat *seat, const draw_pict
 	const draw_colour colour = seat_colour(seat);
 	draw_fill(on, x, y, r.width, r.height, colour);
 	draw_fill(on, x + 2, y + height + 4, r.width - 4, r.height - height - 6, PAPER);
-	text(s, on, x + width, y + 2, "Log in, for this keyboard and mouse", TITLE_TEXT, colour);
+	text(s, on, x + width, y + 2, (l->unlocks != 0) ? "Locked" : "Log in, for this keyboard and mouse", TITLE_TEXT, colour);
 	text(s, on, x + width, y + 2 * height, "Name:", INK, PAPER);
 	draw_field(s, on, x + FIELD_AT * width, y + 2 * height, l->name, false, !l->on_password);
 	text(s, on, x + width, y + 3 * height + height / 2, "Password:", INK, PAPER);
 	draw_field(s, on, x + FIELD_AT * width, y + 3 * height + height / 2, l->password, true, l->on_password);
-	text(s, on, x + width, y + 5 * height + height / 4, l->wrong ? "Sorry, that's not right" : "Enter logs in, and Escape closes this", INK, PAPER);
+	const char *help = (l->unlocks == 0) ? "Enter logs in, and Escape closes this"
+		: (seat->id != 1 && seat->user == 0) ? "Alt-F6 if you're someone else" : "Your windows are still there";
+	text(s, on, x + width, y + 5 * height + height / 4, l->wrong ? "Sorry, that's not right" : help, INK, PAPER);
 }

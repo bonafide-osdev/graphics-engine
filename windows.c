@@ -40,9 +40,13 @@ static int share_of(const struct screen *s, const struct window *w, u32 user){
 	return i;
 }
 
+bool window_is_shared(const struct screen *s, struct window *w, u32 user){
+	return share_of(s, w, user) < w->share_count;
+}
+
 bool window_lets(const struct screen *s, struct window *w, u32 user){
-	const struct window *all = window_whole(w); // (its menus go with it)
-	return w->session->user == user || (all != NULL && share_of(s, all, user) < all->share_count);
+	struct window *all = window_whole(w); // (its menus go with it)
+	return !screen_locked(s, user) && (w->session->user == user || (all != NULL && window_is_shared(s, all, user)));
 }
 
 void window_share(const struct screen *s, struct window *w, u32 user, bool use){
@@ -68,8 +72,20 @@ void windows_check_shares(void){
 	}
 }
 
+// Is it to be seen there ? If it's locked for whoever's it is, that's only if someone else who's there can use it
+static bool shows(const struct screen *s, struct window *w){
+	if(!screen_has(s, w->session->user)){
+		return false;
+	}
+	bool can = !screen_locked(s, w->session->user);
+	for(int i = 0; i < w->share_count && !can; i++){
+		can = w->shares[i].screen == s->id && screen_has(s, w->shares[i].user) && !screen_locked(s, w->shares[i].user);
+	}
+	return can;
+}
+
 static struct window *next_of(struct window *w, const struct screen *s, u32 user){
-	while(w != NULL && (w->picture.pixels == NULL || !((user == EVERYONE) ? screen_has(s, w->session->user) : w->session->user == user))){
+	while(w != NULL && (w->picture.pixels == NULL || !((user == EVERYONE) ? shows(s, w) : w->session->user == user))){
 		w = w->behind;
 	}
 	return w;

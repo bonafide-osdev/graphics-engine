@@ -5,6 +5,8 @@
 
 // The graphics engine shows windows. The console lends it screens, keyboards and mice (see graphics/engine.h)
 
+#include <pthread.h>
+
 #include "string.h"
 #include "sys/os.h"
 #include "extra/diag.h"
@@ -21,6 +23,7 @@ union packet {
 	graphics_key key;
 	graphics_pointer pointer;
 	graphics_seat seat;
+	graphics_lock lock;
 	graphics_show_packet show;
 	graphics_data data;
 	u8 room[sizeof(graphics_data) + GRAPHICS_DATA_MAX];
@@ -31,6 +34,12 @@ union packet {
 };
 
 static cap_id the_console = { CAP_ALL };
+
+void console_say(void *packet, size_t size){
+	if(the_console.id != CAP_ALL && !ipc_reply(the_console, packet, size, NULL, 0)){
+		printf("GE: couldn't talk to the console\n");
+	}
+}
 
 // Only the system can be the console, as whoever is sees all of the keys. A user's program is a session
 static void client_add(const auth_service_cap *client){
@@ -48,6 +57,12 @@ static void from_console(const union packet *p, size_t size, cap_id cap){
 	const u32 type = p->header.type;
 	if(size == sizeof(p->screen) && type == GRAPHICS_SCREEN && cap.id != 0){
 		screen_add(&p->screen, cap);
+		return;
+	}
+	if(size == sizeof(p->lock) && type == GRAPHICS_LOCK){
+		for(struct screen *each = NULL; (each = screen_next(each)) != NULL;){
+			lock_user(each, p->lock.user);
+		}
 		return;
 	}
 	// (the rest all say which screen it is after the header)
@@ -102,9 +117,36 @@ static void cap_gone(cap_id cap){
 
 // What anything could need
 static void after(void){
+	// (some can come while we wait for something else from auth, and have to be known before they say anything)
+	for(auth_service_cap kept; auth_kept_client(&kept);){
+		client_add(&kept);
+	}
+	locks_update();
 	seats_look();
 	sessions_check(); // (last, as any of those could have found that one's gone)
 	screens_draw();
+}
+
+// ---- Time ----
+// A thread sends us a message now and then, so that what's been left can be locked
+#define TICK 2000 // (ms)
+static cap_id ticks[2]; // (ours, and the thread's)
+
+static void *send_ticks(void *unused){
+	(void)unused;
+	char nothing = 0;
+	while(1){
+		thread_sleep(TICK);
+		ipc_reply(ticks[1], &nothing, sizeof(nothing), NULL, 0);
+	}
+	return NULL;
+}
+
+static void ticks_start(void){
+	pthread_t thread;
+	if(!create_cap((cap_id){ 0 }, ticks) || pthread_create(&thread, NULL, send_ticks, NULL) != 0){
+		printf("GE: nothing will be locked by itself\n");
+	}
 }
 
 int main(void){
@@ -113,12 +155,16 @@ int main(void){
 		printf("GE: could not start, there's no auth\n");
 		return 1;
 	}
+	ticks_start();
 	printf("GE: started\n");
 	while(1){
 		union packet p;
 		cap_id from = { CAP_ALL }, cap = { 0 };
 		const size_t size = ipc_recv(&from, &p, sizeof(p), &cap, 1, true);
-		if(size >= sizeof(p.header)){
+		if(size > 0 && from.id == ticks[0].id){
+			locks_check_time();
+			after();
+		}else if(size >= sizeof(p.header)){
 			handle_message(from, &p, size, cap);
 			after();
 		}else if(size == 0 && from.id != CAP_ALL){

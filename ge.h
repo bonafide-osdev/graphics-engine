@@ -48,6 +48,8 @@ struct seat {
 	struct login *login; // someone is (NULL: no)
 	struct sharing *sharing; // someone's saying who can use a window (NULL: no)
 	u32 turn; // it goes up each time that any of the screen's seats do something, so the latest has the most
+	u64 used_at; // when that was
+	bool locked; // (if someone logged in here) see lock.c
 };
 
 // (NULL: no memory)
@@ -70,6 +72,8 @@ u32 seat_user(const struct screen *s, const struct seat *seat);
 void seats_look(void);
 // Is a window of ours open here (see below) ? What's typed is for that
 bool seat_has_box(const struct seat *seat);
+// It's been locked, so what's held and what's typed isn't for its windows any more
+void seat_locked(struct screen *s, struct seat *seat);
 // They've finished with it
 void seat_box_done(struct screen *s, struct seat *seat);
 // Where a pointer is drawn
@@ -78,7 +82,9 @@ struct rect seat_pointer_rect(const struct seat *seat);
 void seat_draw(const struct seat *seat, const draw_picture *on, int at_x, int at_y);
 
 // ---- login.c: a window of ours for someone to log in at a seat ----
-void login_open(struct screen *s, struct seat *seat);
+// (unlocks: it's only for whoever's there already, to have their windows back)
+void login_open(struct screen *s, struct seat *seat, bool unlocks);
+u32 login_unlocks(const struct seat *seat); // who it's open for, if it's for that (or 0)
 void login_close(struct screen *s, struct seat *seat);
 void login_key(struct screen *s, struct seat *seat, const console_keypress *key);
 void login_draw(const struct screen *s, const struct seat *seat, const draw_picture *on, int at_x, int at_y);
@@ -93,6 +99,22 @@ void share_close(struct screen *s, struct seat *seat);
 struct window *share_window(const struct seat *seat);
 void share_key(struct screen *s, struct seat *seat, const console_keypress *key);
 void share_draw(const struct screen *s, const struct seat *seat, const draw_picture *on, int at_x, int at_y);
+
+// ---- lock.c: when someone's gone away ----
+// Is it, for this user ?
+bool screen_locked(const struct screen *s, u32 user);
+void lock_user(struct screen *s, u32 user);
+// They've given their password
+void unlock_user(struct screen *s, u32 user);
+void seat_used(struct seat *seat);
+// The console says that its user's here (and knows if they still have to do that)
+void screen_entered(struct screen *s, bool locked);
+void locks_check_time(void);
+// Each seat that's locked has the window for that, and the others don't
+void locks_update(void);
+
+// ---- main.c ----
+void console_say(void *packet, size_t size);
 
 // ---- screen.c: getting what's drawn onto a screen ----
 struct screen {
@@ -114,6 +136,8 @@ struct screen {
 	u32 turn; // (for the next seat that does something)
 	bool used; // has anyone looked at it ?
 	u32 user; // who's looking at it. (Others can be too: see seat.user)
+	bool locked; // that one has to give their password
+	u64 used_at; // when they got here
 	char name[32];
 };
 

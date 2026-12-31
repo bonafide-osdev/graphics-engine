@@ -146,8 +146,10 @@ struct window *window_find(const struct session *n, u32 id);
 
 // The window that this is a part of (NULL: that's gone)
 struct window *window_whole(struct window *w);
-// Can this user use it, at this screen ? It's theirs, or whoever's it is has said so
+// Can this user use it, at this screen ? It's theirs, or whoever's it is has said so. (And it isn't locked for them)
 bool window_lets(const struct screen *s, struct window *w, u32 user);
+// Has it been shared with them there ? (They could still be locked)
+bool window_is_shared(const struct screen *s, struct window *w, u32 user);
 void window_share(const struct screen *s, struct window *w, u32 user, bool use);
 // Forget those where either has logged out
 void windows_check_shares(void);

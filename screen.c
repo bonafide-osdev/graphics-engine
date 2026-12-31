@@ -166,6 +166,7 @@ void screen_enter(struct screen *s, const graphics_enter *enter){
 	const bool same = s->used && s->user == enter->user;
 	s->user = enter->user;
 	s->used = s->shown = true;
+	screen_entered(s, enter->locked != 0);
 	seat_find(s, 1); // (so there's a pointer before it's moved)
 	seats_enter(s, same);
 	sessions_output(s->user, s->width, s->height);
