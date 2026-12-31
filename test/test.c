@@ -160,6 +160,21 @@ u32 auth_check_user(const char *name, const char *pass){
 	return (strcmp(pass, "right") == 0) ? atoi(name) : 0;
 }
 
+static bool locked_known[SCREENS + 1]; // what the console's been told
+static u32 locks_seen = 0, unlocks = 0;
+
+void console_say(void *packet, size_t size){
+	const graphics_locked *gl = packet;
+	if(size != sizeof(*gl) || gl->header.type != GRAPHICS_LOCKED || gl->header.data_length != size - sizeof(gl->header)) failed("the console was told something odd");
+	locked_known[gl->screen] = gl->locked;
+	locks_seen += gl->locked;
+}
+
+bool auth_get_lock_time(u32 user, u32 *seconds){
+	*seconds = (user == 3) ? 0 : 5 * user; // (the third never is, by itself)
+	return true;
+}
+
 bool program_ask(const char *name, u32 user){
 	(void)name;
 	if(user < 1 || user > 3) failed("a program was started for nobody");
@@ -477,12 +492,65 @@ static void type(struct screen *s, struct seat *seat, u8 key, char value, u32 ma
 
 static u32 logins = 0;
 
+static void password(struct screen *s, struct seat *seat, const char *pass){
+	for(const char *c = pass; *c != '\0'; c++) type(s, seat, KEY_A, *c, 0);
+	type(s, seat, KEY_ENTER, '\n', 0);
+}
+
+// Finish with whatever box is open. false: it's still locked
+static bool close_box(struct screen *s, struct seat *seat){
+	while(seat_has_box(seat)){
+		if(!login_unlocks(seat)){
+			type(s, seat, KEY_ESCAPE, 27, 0);
+			locks_update();
+			continue;
+		}
+		const u32 user = seat_user(s, seat);
+		type(s, seat, KEY_ESCAPE, 27, 0);
+		type(s, seat, KEY_TAB, 0, 0);
+		password(s, seat, "wrong");
+		if(!screen_locked(s, user) || !login_unlocks(seat)) failed("the wrong password unlocked it");
+		if(one_in(3)) return false;
+		password(s, seat, "right");
+		if(screen_locked(s, user) || seat_has_box(seat)) failed("the right password didn't unlock it");
+		unlocks++;
+	}
+	return true;
+}
+
+static u32 guests = 0;
+
+// Someone else wants a seat that's locked for the screen's user, or that has just gone away
+static void lock_it(struct screen *s, struct seat *seat){
+	const console_keypress alt = { .key = KEY_LEFT_ALT, .state = CONSOLE_KEY_PRESSED }, no_alt = { .key = KEY_LEFT_ALT, .state = CONSOLE_KEY_RELEASED };
+	const u32 user = seat_user(s, seat);
+	if(!seat_has_box(seat)){
+		seat_key(s, seat, &alt);
+		type(s, seat, KEY_F1 + 7, 0, CONSOLE_KP_ALT);
+		seat_key(s, seat, &no_alt);
+		if(!screen_locked(s, user) || !login_unlocks(seat)) failed("it can't be locked");
+		return;
+	}
+	if(!login_unlocks(seat)) return;
+	type(s, seat, KEY_F1 + 5, 0, CONSOLE_KP_ALT);
+	if((login_unlocks(seat) != 0) != (seat->id == 1 || seat->user != 0)) failed("someone else can't log in there, or it's not theirs to log in at");
+	if(!screen_locked(s, user)) failed("alt and F6 unlocked it");
+	if(!login_unlocks(seat)){
+		const char other = (user == 1) ? '2' : '1';
+		type(s, seat, KEY_A, other, 0);
+		type(s, seat, KEY_ENTER, '\n', 0);
+		password(s, seat, "right");
+		if(seat_user(s, seat) != (u32)other - '0' || !screen_locked(s, user)) failed("someone else didn't log in while it was locked");
+		guests++;
+	}
+}
+
 // Someone logs in at one, or gets it wrong, or whoever was there has finished
 static void log_in(struct screen *s, struct seat *seat){
 	const console_keypress alt = { .key = KEY_LEFT_ALT, .state = CONSOLE_KEY_PRESSED }, no_alt = { .key = KEY_LEFT_ALT, .state = CONSOLE_KEY_RELEASED };
 	const u32 before = seat_user(s, seat);
 	const bool was = seat->user != 0;
-	while(seat_has_box(seat)) type(s, seat, KEY_ESCAPE, 27, 0);
+	if(!close_box(s, seat)) return;
 	seat_key(s, seat, &alt);
 	type(s, seat, KEY_F1 + 5, 0, CONSOLE_KP_ALT);
 	seat_key(s, seat, &no_alt);
@@ -522,7 +590,7 @@ static int find_said(const struct screen *s, const struct window *w, u32 user){
 
 static void share_it(struct screen *s, struct seat *seat){
 	const console_keypress alt = { .key = KEY_LEFT_ALT, .state = CONSOLE_KEY_PRESSED }, no_alt = { .key = KEY_LEFT_ALT, .state = CONSOLE_KEY_RELEASED };
-	while(seat_has_box(seat)) type(s, seat, KEY_ESCAPE, 27, 0);
+	if(!close_box(s, seat)) return;
 	struct window *w = seat->focus;
 	const u32 owner = seat_user(s, seat);
 	seat_key(s, seat, &alt);
@@ -539,12 +607,12 @@ static void share_it(struct screen *s, struct seat *seat){
 		type(s, seat, down ? KEY_DOWN : KEY_UP, 0, 0);
 		at = (down && at + 1 < count) ? at + 1 : (!down && at > 0) ? at - 1 : at;
 	}
-	const bool before = count > 0 && window_lets(s, w, others[at]);
+	const bool before = count > 0 && window_is_shared(s, w, others[at]);
 	type(s, seat, KEY_SPACE, ' ', 0);
 	if(count > 0){
 		const int i = find_said(s, w, others[at]);
 		if(before && i == said_count) failed("a window was shared that nobody said could be");
-		if(window_lets(s, w, others[at]) == before) failed("sharing didn't do what was asked");
+		if(window_is_shared(s, w, others[at]) == before) failed("sharing didn't do what was asked");
 		if(i < said_count) said[i] = said[--said_count]; // (it could be about an older window with that number)
 		if(!before) said[said_count++] = (struct shared_window){ s->id, w->session->cap.id, w->id, owner, others[at] };
 	}
@@ -570,6 +638,31 @@ static void check_said(void){
 	}
 }
 
+// Nobody sees what's locked, but what others were let use while its owner's away
+static u32 seen_locked = 0;
+static void check_locks(void){
+	for(struct screen *s = NULL; (s = screen_next(s)) != NULL;){
+		if(s->used && s->locked != locked_known[s->id]) failed("the console doesn't know if it's locked");
+		for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
+			if(!screen_locked(s, seat_user(s, seat))){
+				if(login_unlocks(seat)) failed("a seat that isn't locked wants a password");
+				continue;
+			}
+			if(seat->login == NULL) failed("a seat that's locked doesn't want a password");
+			if(seat->focus != NULL || seat->over != NULL || seat->drag != NULL || seat->closing != NULL || seat->sharing != NULL) failed("a locked seat can do something");
+		}
+		for(struct window *w = window_front(s, EVERYONE); w != NULL; w = window_behind(s, EVERYONE, w)){
+			bool can = !screen_locked(s, w->session->user);
+			for(int i = 0; !can && screen_user(s, i) != 0; i++){
+				const u32 user = screen_user(s, i);
+				can = user != w->session->user && !screen_locked(s, user) && find_said(s, w, user) < said_count;
+				seen_locked += can;
+			}
+			if(!can) failed("a window can be seen while it's locked");
+		}
+	}
+}
+
 // Is everyone only using their own ? (And are they shown to someone ?)
 static void check_users(void){
 	for(struct screen *s = NULL; (s = screen_next(s)) != NULL;){
@@ -591,12 +684,15 @@ static void console_step(void){
 		return;
 	}
 	if(!s->shown){
-		graphics_enter e = { .screen = s->id, .user = between(1, 3), .name = "tester" };
+		graphics_enter e = { .screen = s->id, .user = between(1, 3), .locked = one_in(4) };
+		e.name[0] = '0' + e.user;
+		locked_known[s->id] = e.locked;
 		screen_enter(s, &e);
 		return;
 	}
 	if(one_in(200)) seat_state(s, between(1, 3), between(GRAPHICS_SEAT_WAITING, GRAPHICS_SEAT_GONE));
 	struct seat *seat = seat_find(s, between(1, 3));
+	locks_update(); // (it could be new)
 	if(one_in(30)){ // the front window's close box, which is too small to be found by chance
 		const struct window *w = window_front(s, seat_user(s, seat));
 		const struct rect box = (w != NULL) ? window_close_box(s, w) : (struct rect){ 0, 0, 0, 0 };
@@ -611,6 +707,8 @@ static void console_step(void){
 	}
 	if(one_in(300)) log_in(s, seat);
 	if(one_in(100)) share_it(s, seat);
+	if(one_in(400)) lock_it(s, seat);
+	if(one_in(200)) close_box(s, seat);
 	if(one_in(3)){
 		const console_keypress k = { .keymasks = rand() & 0x3F, .key = one_in(2) ? between(0xE0, 0xE7) : between(0, 0x65), .state = between(0, 2) };
 		seat_key(s, seat, &k);
@@ -655,10 +753,13 @@ int main(int argc, char **argv){
 		if(one_in(4)) session_step(between(0, SESSIONS - 1));
 		else console_step();
 		other_step();
+		if(one_in(20)) locks_check_time();
+		locks_update();
 		seats_look();
 		sessions_check();
 		check_said();
 		check_users();
+		check_locks();
 		screens_draw();
 	}
 	for(int i = 0; i < SESSIONS; i++) if(models[i].cap != 0){
@@ -668,6 +769,7 @@ int main(int argc, char **argv){
 	for(int i = 0; i < 64; i++) if(shared[i].cap != 0 && !shared[i].screen) failed("some memory's still shared");
 	if(slots_used == 0) failed("nothing went through shared memory");
 	if(closes_seen == 0 || logins == 0 || launched == 0 || used_shared == 0) failed("no window was asked to close or shared, or nobody logged in");
+	if(locks_seen == 0 || unlocks == 0 || guests == 0 || seen_locked == 0) failed("nothing was locked, or unlocked, or used while someone else was away");
 	printf("GE: PASS (%u of their windows were right, and it said %u things to them, %u of those to close one)\n",
 		(unsigned)frames_checked, (unsigned)messages_seen, (unsigned)closes_seen);
 	return 0;

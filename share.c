@@ -67,7 +67,7 @@ void share_key(struct screen *s, struct seat *seat, const console_keypress *key)
 	}else if(key->state == CONSOLE_KEY_AGAIN){
 		return; // (the rest are only once for each time that they're pressed)
 	}else if(key->value == ' ' && user != 0){
-		window_share(s, h->window, user, !window_lets(s, h->window, user));
+		window_share(s, h->window, user, !window_is_shared(s, h->window, user));
 	}else if(key->key == KEY_ESCAPE || key->value == '\n'){
 		seat_box_done(s, seat);
 	}
@@ -98,7 +98,7 @@ void share_draw(const struct screen *s, const struct seat *seat, const draw_pict
 		const int top = y + (3 + 2 * i) * height / 2 + height / 2;
 		const bool chosen = first + i == h->chosen;
 		if(user != 0){
-			snprintf(line, sizeof(line), " %-20.20s %s ", screen_name_of(s, user), window_lets(s, h->window, user) ? "can use it" : "only looks");
+			snprintf(line, sizeof(line), " %-20.20s %s ", screen_name_of(s, user), window_is_shared(s, h->window, user) ? "can use it" : "only looks");
 			text(s, on, x + width, top, line, chosen ? TITLE_TEXT : INK, chosen ? colour : PAPER);
 		}else if(i == 0 && first == 0){
 			text(s, on, x + width, top, "Nobody else is logged in here", INK, PAPER);

@@ -23,14 +23,15 @@ int desktop_bar_height(const struct screen *s){
 
 // The bar at the bottom says who it's for
 static void draw_bar(const struct screen *s, const draw_picture *on, int at_x, int at_y){
-	static const char usual[] = "Alt-F2: start a program   F1: the console", mouse[] = "Click with the mouse that goes with that keyboard";
-	static const char several[] = "Alt-F6: log in or out   Alt-F2: start a program   F1: the console";
+	static const char usual[] = "Alt-F8: lock   Alt-F2: start a program   F1: the console", mouse[] = "Click with the mouse that goes with that keyboard";
+	static const char several[] = "Alt-F8: lock   Alt-F6: log in or out   Alt-F2: start a program   F1: the console";
 	static const char shared[] = "Alt-F7: share   Alt-F6: log in or out   Alt-F2: start a program   F1: the console";
+	static const char locked[] = "Locked. Someone else can have a seat of their own: Alt-F5";
 	const struct seat *waiting = s->seats;
 	while(waiting != NULL && !waiting->waiting){
 		waiting = waiting->next;
 	}
-	const char *help = (waiting != NULL) ? mouse : screen_is_shared(s) ? shared : (s->seats != NULL && s->seats->next != NULL) ? several : usual;
+	const char *help = (waiting != NULL) ? mouse : s->locked ? locked : screen_is_shared(s) ? shared : (s->seats != NULL && s->seats->next != NULL) ? several : usual;
 	const int height = desktop_bar_height(s), top = s->height - height - at_y, width = s->font->width;
 	draw_fill(on, 0, top, on->width, height, BAR);
 	const int length = strlen(help);

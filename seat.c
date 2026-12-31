@@ -175,7 +175,7 @@ static void change_user(struct screen *s, struct seat *seat){
 		seat_user_is(s, seat, 0, "");
 		return;
 	}
-	login_open(s, seat);
+	login_open(s, seat, false);
 	if(seat->login != NULL){
 		seat_leave(s, seat);
 		set_focus(seat, NULL);
@@ -195,6 +195,11 @@ static void share(struct screen *s, struct seat *seat){
 	}
 }
 
+void seat_locked(struct screen *s, struct seat *seat){
+	seat_leave(s, seat);
+	set_focus(seat, NULL);
+}
+
 void seat_box_done(struct screen *s, struct seat *seat){
 	struct window *w = share_window(seat);
 	login_close(s, seat);
@@ -205,6 +210,10 @@ void seat_box_done(struct screen *s, struct seat *seat){
 void seat_key(struct screen *s, struct seat *seat, const console_keypress *key){
 	const u32 locks = key->keymasks & (CONSOLE_KP_CAPS_LOCK | CONSOLE_KP_NUM_LOCK), before = modifiers(seat);
 	const bool pressed = key->state == CONSOLE_KEY_PRESSED, again = key->state == CONSOLE_KEY_AGAIN;
+	seat_used(seat);
+	if(seat->login == NULL && screen_locked(s, seat_user(s, seat))){
+		return; // (there wasn't enough memory to ask for the password)
+	}
 	if(again && seat_has_box(seat)){
 		box_key(s, seat, key);
 		return;
@@ -228,6 +237,10 @@ void seat_key(struct screen *s, struct seat *seat, const console_keypress *key){
 	}
 	if(pressed && key->key == KEY_F1 + 6 && (modifiers(seat) & (1 << 3))){ // alt and F7
 		share(s, seat);
+		return;
+	}
+	if(pressed && key->key == KEY_F1 + 7 && (modifiers(seat) & (1 << 3))){ // alt and F8
+		lock_user(s, seat_user(s, seat));
 		return;
 	}
 	if(pressed && key->key == KEY_TAB && (has_bit(seat->held, KEY_LEFT_ALT) || has_bit(seat->held, KEY_RIGHT_ALT))){
@@ -420,6 +433,7 @@ static void press(const struct screen *s, struct seat *seat, int button){
 void seat_pointer(struct screen *s, struct seat *seat, const console_pointer *pointer){
 	const u32 changed = pointer->buttons ^ seat->buttons, pressed = changed & pointer->buttons;
 	const struct rect before = seat_pointer_rect(seat);
+	seat_used(seat);
 	seat->buttons = pointer->buttons;
 	// (each is only a little, but the sum has to fit)
 	const int x = nearest(seat->x + within(pointer->x, s->width), s->width);
@@ -498,6 +512,8 @@ void seat_user_is(struct screen *s, struct seat *seat, u32 user, const char *nam
 	seat_leave(s, seat);
 	set_focus(seat, NULL);
 	seat->user = user;
+	seat->locked = false;
+	seat_used(seat);
 	memmove(seat->name, name, strlen(name) + 1); // (it could be its own)
 	set_focus(seat, window_front(s, seat_user(s, seat)));
 	sessions_output(seat_user(s, seat), s->width, s->height);
