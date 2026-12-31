@@ -47,6 +47,9 @@ void session_gone(struct session *n){
 	n->bad = true; // (so nothing's said to it)
 	windows_gone(n);
 	reader_free(&n->reader);
+	if(n->shared != NULL){
+		cap_destroy(n->shared_cap);
+	}
 	cap_destroy(n->cap);
 	printf("GE: a session of user %u's has ended\n", (unsigned)n->user);
 	free(n);
@@ -151,15 +154,26 @@ bool session_hello(struct session *n, const struct xwm_hello *hello){
 	return true;
 }
 
-void session_packet(struct session *n, const graphics_data *p, size_t size){
+static void took(struct session *n, bool ok){
 	graphics_packet taken = { GRAPHICS_TAKEN, 0 };
+	if(ok && !ipc_reply(n->cap, &taken, sizeof(taken), NULL, 0)){
+		session_bad(n, "isn't there");
+	}
+}
+
+void session_packet(struct session *n, const graphics_data *p, size_t size){
+	const graphics_data_shared *s = (const void *)p;
 	if(p->header.type == GRAPHICS_TAKEN && n->waiting > 0){
 		n->waiting--;
 		send(n);
 	}else if(p->header.type == GRAPHICS_DATA && p->header.data_length == size - sizeof(p->header)){
-		if(reader_take(n, p->data, p->header.data_length) && !ipc_reply(n->cap, &taken, sizeof(taken), NULL, 0)){
-			session_bad(n, "isn't there");
-		}
+		took(n, reader_take(n, p->data, p->header.data_length));
+	}else if(p->header.type == GRAPHICS_DATA_SHARED && size == sizeof(*s) && n->shared != NULL && s->slot < GRAPHICS_SLOTS &&
+			s->length <= GRAPHICS_SLOT_SIZE){
+		took(n, reader_take(n, n->shared + s->slot * GRAPHICS_SLOT_SIZE, s->length));
+	}else if(p->header.type == GRAPHICS_SHARE && size == sizeof(p->header) && !n->asked){
+		n->asked = true;
+		n->shared = graphics_share(n->cap, &n->shared_cap);
 	}else{
 		session_bad(n, "said something that isn't in the protocol");
 	}

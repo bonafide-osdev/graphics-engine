@@ -33,7 +33,7 @@ struct reader {
 
 struct session;
 
-// false: it isn't what a session should say
+// false: it isn't what a session should say. (data can be memory that it still has, and changes)
 bool reader_take(struct session *n, const u8 *data, size_t size);
 void reader_free(struct reader *r);
 
@@ -47,6 +47,9 @@ struct session {
 	u32 version; // of the protocol, that we both know
 	int width, height; // the screen that it's been told about
 	struct reader reader;
+	bool asked; // it's asked to share memory
+	cap_id shared_cap;
+	const u8 *shared; // (NULL: we don't)
 	int waiting; // how many packets it hasn't taken yet
 	u8 out[SESSION_OUT]; // what else there is to send
 	size_t out_length;
