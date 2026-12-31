@@ -93,12 +93,17 @@ struct window {
 	bool has_input;
 	struct rect input; // the part that takes the mouse, if it isn't all of it
 	int least_width, least_height, most_width, most_height; // (0: any)
-	bool framed; // we draw its title, and its edges
+	bool framed; // it wants us to draw its title, and its edges
 	char title[64];
 	bool active; // someone's keys are for it
 	int want_width, want_height; // the last size that we asked for (0: it's whatever it wants)
-	bool resizing, full; // full: as large as the screen has room for
-	struct rect small; // where it was before that
+	bool resizing;
+	enum window_space {
+		space_own, // whatever size it is (this is 0)
+		space_room, // as large as the screen has room for
+		space_screen, // and without a title, or the bar at the bottom
+	} space, space_before; // (what it goes back to after space_screen)
+	struct rect small; // where it was when it was space_own
 	bool hold_right, hold_bottom; // which edges stay where they are when its size changes
 	struct share { // who else can use it, and at which screen
 		u32 screen, user;
@@ -132,6 +137,8 @@ struct rect window_geometry(const struct window *w);
 struct rect window_outside(const struct screen *s, const struct window *w);
 int window_title_height(const struct screen *s);
 // Where its close box is, at the end of its title (with no size if it hasn't got one)
+// Do we draw its title, and its edges, now ?
+bool window_has_frame(const struct window *w);
 struct rect window_close_box(const struct screen *s, const struct window *w);
 void window_move(struct window *w, int x, int y);
 // Ask it to have this size
@@ -141,6 +148,10 @@ void window_close(struct window *w);
 void window_active(struct window *w, bool active);
 // Say how it is now, after any of those that it has to be told about
 void window_configure(struct window *w);
+// s: where someone's asked for it (NULL: its user's first screen)
+void window_fill(const struct screen *s, struct window *w, enum window_space space);
+// This user's here now, so those that are as large as the screen have to be as large as this one
+void windows_fit(const struct screen *s, u32 user);
 void window_changed(const struct window *w);
 struct window *window_find(const struct session *n, u32 id);
 

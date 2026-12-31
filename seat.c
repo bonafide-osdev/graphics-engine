@@ -243,6 +243,14 @@ void seat_key(struct screen *s, struct seat *seat, const console_keypress *key){
 		lock_user(s, seat_user(s, seat));
 		return;
 	}
+	if(pressed && key->key == KEY_F1 + 10 && (modifiers(seat) & (1 << 3))){ // alt and F11: all of the screen, or not any more
+		struct window *w = window_whole(seat->focus);
+		if(w != NULL){
+			window_raise(w);
+			window_fill(s, w, (w->space == space_screen) ? w->space_before : space_screen);
+		}
+		return;
+	}
 	if(pressed && key->key == KEY_TAB && (has_bit(seat->held, KEY_LEFT_ALT) || has_bit(seat->held, KEY_RIGHT_ALT))){
 		struct window *w = window_back(s, EVERYONE); // alt and tab: the last one that they can use is in front now
 		while(w != NULL && !window_lets(s, w, seat_user(s, seat))){
@@ -353,7 +361,7 @@ static void release_all(struct seat *seat){
 // (from where the button was pressed: a program could ask for it a while after that)
 static void drag_start(struct seat *seat, struct window *w, u32 edges){
 	const struct rect g = window_geometry(w);
-	if(w->full){
+	if(w->space != space_own){
 		return;
 	}
 	release_all(seat);
@@ -444,7 +452,7 @@ void seat_pointer(struct screen *s, struct seat *seat, const console_pointer *po
 		seat->y = y;
 		screen_damage(s, before);
 		screen_damage(s, seat_pointer_rect(seat));
-		if(seat->drag != NULL){
+		if(seat->drag != NULL && seat->drag->space == space_own){
 			drag(seat);
 		}
 	}
@@ -479,7 +487,7 @@ static void check(struct screen *s, struct seat *seat){
 		say_pointer(seat, XWM_PTR_LEAVE);
 		seat->over = NULL;
 	}
-	if(ours(s, seat, seat->drag) == NULL){
+	if(ours(s, seat, seat->drag) == NULL || seat->drag->space != space_own){ // (or it's as large as the screen now)
 		drag_end(seat);
 	}
 	seat->closing = ours(s, seat, seat->closing);
@@ -517,6 +525,7 @@ void seat_user_is(struct screen *s, struct seat *seat, u32 user, const char *nam
 	memmove(seat->name, name, strlen(name) + 1); // (it could be its own)
 	set_focus(seat, window_front(s, seat_user(s, seat)));
 	sessions_output(seat_user(s, seat), s->width, s->height);
+	windows_fit(s, seat_user(s, seat));
 	screen_damage_all(s); // (whose windows there are, and what's in the bar)
 	if(user != 0){
 		printf("GE: seat %u on screen %u is for '%s'\n", (unsigned)seat->id, (unsigned)s->id, name);
