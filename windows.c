@@ -159,11 +159,15 @@ int window_title_height(const struct screen *s){
 	return s->font->height + 8;
 }
 
+bool window_has_frame(const struct window *w){
+	return w->framed && w->parent == 0 && w->space != space_screen;
+}
+
 struct rect window_close_box(const struct screen *s, const struct window *w){
 	enum { has_close = 28 }; // (the first version of the protocol that does)
 	const struct rect g = window_geometry(w);
 	const int title = window_title_height(s);
-	if(!w->framed || w->parent != 0 || w->session->version < has_close || g.width < 2 * title){ // (it has to be movable too)
+	if(!window_has_frame(w) || w->session->version < has_close || g.width < 2 * title){ // (it has to be movable too)
 		return (struct rect){ 0, 0, 0, 0 };
 	}
 	return (struct rect){ w->x + g.width - title, w->y - title, title, title };
@@ -175,7 +179,9 @@ struct rect window_outside(const struct screen *s, const struct window *w){
 		return (struct rect){ 0, 0, 0, 0 };
 	}
 	struct rect r = { x, y, w->picture.width, w->picture.height };
-	if(w->framed && w->parent == 0){
+	if(w->space == space_screen){
+		r = rect_join(r, (struct rect){ 0, 0, s->width, s->height });
+	}else if(window_has_frame(w)){
 		const struct rect g = window_geometry(w);
 		const int title = window_title_height(s);
 		r = rect_join(r, (struct rect){
@@ -237,13 +243,14 @@ void windows_gone(struct session *n){
 
 // ---- What we want of them ----
 void window_configure(struct window *w){
-	enum { maximised = 1, resizing = 3, activated = 4 }; // (as xdg_toplevel has them)
+	enum { maximised = 1, fullscreen = 2, resizing = 3, activated = 4 }; // (as xdg_toplevel has them)
 	const struct rect g = window_geometry(w);
 	const struct xwm_surface_configure m = {
 		.surface_id = w->id,
 		.width = (w->want_width != 0) ? w->want_width : g.width,
 		.height = (w->want_height != 0) ? w->want_height : g.height,
-		.state = (w->full ? xwm_configure_state_bit(maximised) : 0) | (w->resizing ? xwm_configure_state_bit(resizing) : 0) |
+		.state = ((w->space == space_room || w->space_before == space_room) ? xwm_configure_state_bit(maximised) : 0) |
+			((w->space == space_screen) ? xwm_configure_state_bit(fullscreen) : 0) | (w->resizing ? xwm_configure_state_bit(resizing) : 0) |
 			(w->active ? xwm_configure_state_bit(activated) : 0),
 	};
 	session_say(w->session, XWM_MSG_SURFACE_CONFIGURE, &m, sizeof(m), true);
@@ -287,22 +294,67 @@ void window_resize(struct window *w, int width, int height){
 	}
 }
 
-// As large as there's room for, or as it was
-static void window_full(struct window *w, bool full){
-	const struct screen *s = screen_of_user(NULL, w->session->user);
-	if(full != w->full && s != NULL && w->picture.pixels != NULL){
+// One that has all of the screen could still be smaller (or a program might not want to be any other size)
+static void centre(const struct screen *s, struct window *w){
+	if(w->space == space_screen && s != NULL){
 		const struct rect g = window_geometry(w);
-		const int title = w->framed ? window_title_height(s) : 0;
-		if(full){
+		w->x = (g.width < s->width) ? (s->width - g.width) / 2 : 0;
+		w->y = (g.height < s->height) ? (s->height - g.height) / 2 : 0;
+	}
+}
+
+// Make it as large as this screen
+static void fit(const struct screen *s, struct window *w){
+	const int title = window_has_frame(w) ? window_title_height(s) : 0;
+	w->want_width = s->width;
+	w->want_height = (w->space == space_screen) ? s->height : s->height - title - desktop_bar_height(s);
+	w->x = 0;
+	w->y = title;
+	centre(s, w);
+}
+
+void windows_fit(const struct screen *s, u32 user){
+	for(struct window *w = front; w != NULL; w = w->behind){
+		if(w->session->user == user && w->space != space_own && w->picture.pixels != NULL){
+			fit(s, w);
+			window_configure(w);
+		}
+	}
+}
+
+void window_fill(const struct screen *s, struct window *w, enum window_space space){
+	s = (s != NULL) ? s : screen_of_user(NULL, w->session->user);
+	if(space != w->space && s != NULL && w->picture.pixels != NULL && w->parent == 0){
+		const struct rect g = window_geometry(w);
+		window_changed(w);
+		if(w->space == space_own){
 			w->small = (struct rect){ w->x, w->y, g.width, g.height };
 		}
-		w->full = full;
+		w->space_before = (space == space_screen) ? w->space : space_own;
+		w->space = space;
 		w->resizing = w->hold_right = w->hold_bottom = false;
-		w->want_width = full ? s->width : w->small.width;
-		w->want_height = full ? s->height - title - desktop_bar_height(s) : w->small.height;
-		window_move(w, full ? 0 : w->small.x, full ? title : w->small.y);
+		if(space == space_own){
+			w->want_width = w->small.width;
+			w->want_height = w->small.height;
+			w->x = w->small.x;
+			w->y = w->small.y;
+		}else{
+			fit(s, w);
+		}
+		window_changed(w);
 	}
 	window_configure(w); // (it's always answered)
+}
+
+// A program wants this. (If it has all of the screen, it's for when it doesn't any more)
+static void maximise(struct window *w, bool most){
+	const enum window_space space = most ? space_room : space_own;
+	if(w->space == space_screen){
+		w->space_before = space;
+		window_configure(w);
+	}else{
+		window_fill(NULL, w, space);
+	}
 }
 
 // ---- What they tell us ----
@@ -382,6 +434,7 @@ static bool about_window(struct session *n, u32 type, struct window *w, const u8
 		struct xwm_surface_resize resize;
 		struct xwm_surface_input_region region;
 		struct xwm_surface_title title;
+		struct xwm_surface_fullscreen fullscreen;
 	} __attribute__((packed)) *m = (const void *)message;
 	switch(type){
 		case XWM_MSG_SURFACE_DEL:
@@ -427,13 +480,13 @@ static bool about_window(struct session *n, u32 type, struct window *w, const u8
 			seats_drag(w, m->resize.edges & 0xF);
 			break;
 		case XWM_MSG_SURFACE_MAXIMIZE:
-			window_full(w, true);
+			maximise(w, true);
 			break;
 		case XWM_MSG_SURFACE_UNMAXIMIZE:
-			window_full(w, false);
+			maximise(w, false);
 			break;
-		case XWM_MSG_SURFACE_FULLSCREEN: // (it can't have all of the screen yet)
-			window_configure(w);
+		case XWM_MSG_SURFACE_FULLSCREEN:
+			window_fill(NULL, w, m->fullscreen.fullscreen ? space_screen : (w->space == space_screen) ? w->space_before : w->space);
 			break;
 	}
 	return true;
@@ -558,10 +611,11 @@ static void show_next(struct window *w){
 	if(!first && w->parent == 0 && (before.width != after.width || before.height != after.height)){
 		w->x += w->hold_right ? before.width - after.width : 0;
 		w->y += w->hold_bottom ? before.height - after.height : 0;
-		if(!w->resizing && !w->full){
+		if(!w->resizing && w->space == space_own){
 			w->want_width = w->want_height = 0;
 		}
 	}
+	centre(screen_of_user(NULL, w->session->user), w);
 	window_changed(w);
 	if(first && w->parent == 0){
 		window_raise(w);
@@ -631,7 +685,7 @@ struct hit window_at(const struct screen *s, int x, int y){
 		}
 		// (one that draws its own has nothing to see around it, but its size can still be changed from there)
 		const struct rect g = window_geometry(w);
-		const int title = w->framed ? window_title_height(s) : 0;
+		const int title = window_has_frame(w) ? window_title_height(s) : 0;
 		const struct rect bar = { w->x, w->y - title, g.width, title };
 		if(rect_has(bar, x, y)){
 			return (struct hit){ w, rect_has(window_close_box(s, w), x, y) ? hit_close : hit_title, 0 };
@@ -639,7 +693,10 @@ struct hit window_at(const struct screen *s, int x, int y){
 		const struct rect all = {
 			bar.x - WINDOW_EDGE, bar.y - WINDOW_EDGE, bar.width + 2 * WINDOW_EDGE, title + g.height + 2 * WINDOW_EDGE,
 		};
-		if(!w->full && rect_has(all, x, y)){
+		if(w->space == space_screen){
+			return (struct hit){ NULL, hit_inside, 0 }; // (what's behind it can't be seen)
+		}
+		if(w->space == space_own && rect_has(all, x, y)){
 			u32 edges = 0;
 			edges |= (y < all.y + WINDOW_CORNER) ? EDGE_TOP : (y >= all.y + all.height - WINDOW_CORNER) ? EDGE_BOTTOM : 0;
 			edges |= (x < all.x + WINDOW_CORNER) ? EDGE_LEFT : (x >= all.x + all.width - WINDOW_CORNER) ? EDGE_RIGHT : 0;

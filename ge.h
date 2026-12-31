@@ -132,6 +132,7 @@ struct screen {
 	bool busy; // the driver hasn't shown the last yet
 	struct rect damage[GRAPHICS_RECTS]; // what has to be drawn again
 	int damage_count;
+	bool has_bar; // when it was last drawn
 	struct seat *seats;
 	u32 turn; // (for the next seat that does something)
 	bool used; // has anyone looked at it ?
@@ -169,6 +170,7 @@ void screens_draw(void);
 // ---- desktop.c: what's on it ----
 // Draw all that's in this part of the screen: the picture's top left is there
 int desktop_bar_height(const struct screen *s);
+bool desktop_has_bar(const struct screen *s);
 void desktop_draw(const struct screen *s, const draw_picture *on, int at_x, int at_y);
 
 #endif

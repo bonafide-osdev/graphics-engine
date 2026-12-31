@@ -21,6 +21,16 @@ int desktop_bar_height(const struct screen *s){
 	return s->font->height + 2 * BAR_SPACE;
 }
 
+// (not if the window that's in front has all of the screen. But someone could need to know which mouse to click)
+bool desktop_has_bar(const struct screen *s){
+	const struct window *w = window_front(s, EVERYONE);
+	const struct seat *waiting = s->seats;
+	while(waiting != NULL && !waiting->waiting){
+		waiting = waiting->next;
+	}
+	return w == NULL || w->space != space_screen || waiting != NULL;
+}
+
 // The bar at the bottom says who it's for
 static void draw_bar(const struct screen *s, const draw_picture *on, int at_x, int at_y){
 	static const char usual[] = "Alt-F8: lock   Alt-F2: start a program   F1: the console", mouse[] = "Click with the mouse that goes with that keyboard";
@@ -58,7 +68,7 @@ static const struct seat *user_of(const struct screen *s, const struct window *w
 
 static void draw_frame(const struct screen *s, const struct window *w, const draw_picture *on, int at_x, int at_y){
 	const struct rect g = window_geometry(w);
-	const int title = window_title_height(s), edge = w->full ? 0 : WINDOW_EDGE;
+	const int title = window_title_height(s), edge = (w->space == space_own) ? WINDOW_EDGE : 0;
 	const int x = w->x - at_x, y = w->y - at_y, width = s->font->width;
 	const struct seat *seat = user_of(s, w);
 	const draw_colour colour = (seat != NULL) ? seat_colour(seat) : FRAME;
@@ -112,6 +122,9 @@ static void draw_parts(const struct window *w, const draw_picture *on, int at_x,
 // Is this window all that can be seen there (but for its parts) ?
 static bool covers(const struct window *w, struct rect r){
 	int x, y;
+	if(w->space == space_screen){
+		return true; // (it's black around it)
+	}
 	return !w->see_through && window_place(w, &x, &y) && r.x >= x && r.y >= y &&
 		r.x + r.width <= x + (int)w->picture.width && r.y + r.height <= y + (int)w->picture.height;
 }
@@ -126,12 +139,16 @@ void desktop_draw(const struct screen *s, const draw_picture *on, int at_x, int 
 		draw_fill(on, 0, 0, on->width, on->height, BACKGROUND);
 	}
 	for(const struct window *w = (from != NULL) ? from : window_back(s, EVERYONE); w != NULL; w = window_before(s, EVERYONE, w)){
-		if(w->framed){
+		if(w->space == space_screen){
+			draw_fill(on, 0, 0, on->width, on->height, DRAW_RGB(0, 0, 0));
+		}else if(window_has_frame(w)){
 			draw_frame(s, w, on, at_x, at_y);
 		}
 		draw_parts(w, on, at_x, at_y, 0);
 	}
-	draw_bar(s, on, at_x, at_y);
+	if(desktop_has_bar(s)){
+		draw_bar(s, on, at_x, at_y);
+	}
 	for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
 		login_draw(s, seat, on, at_x, at_y);
 		share_draw(s, seat, on, at_x, at_y);

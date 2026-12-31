@@ -170,6 +170,7 @@ void screen_enter(struct screen *s, const graphics_enter *enter){
 	seat_find(s, 1); // (so there's a pointer before it's moved)
 	seats_enter(s, same);
 	sessions_output(s->user, s->width, s->height);
+	windows_fit(s, s->user);
 	screen_damage_all(s);
 	printf("GE: screen %u is for '%s'\n", (unsigned)s->id, s->name);
 }
@@ -252,6 +253,10 @@ static void draw(struct screen *s){
 
 void screens_draw(void){
 	for(struct screen *s = screens; s != NULL; s = s->next){
+		if(s->has_bar != desktop_has_bar(s)){ // (another window's in front, or it's another size)
+			s->has_bar = !s->has_bar;
+			screen_damage(s, (struct rect){ 0, s->height - desktop_bar_height(s), s->width, desktop_bar_height(s) });
+		}
 		if(s->shown && !s->busy && s->damage_count > 0 && s->strips != NULL){
 			draw(s);
 		}

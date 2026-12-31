@@ -332,7 +332,7 @@ static void add_frame(struct model *m, u32 id){
 }
 
 static void add_something(struct model *m){
-	const u32 id = between(1, IDS), type = between(0, 14);
+	const u32 id = between(1, IDS), type = between(0, 15);
 	if(!m->window[id].there){
 		const bool part = id > 3;
 		const struct xwm_surface_new w = {
@@ -401,6 +401,11 @@ static void add_something(struct model *m){
 		case 9: {
 			const struct xwm_surface_resize r = { id, rand() };
 			add_message(XWM_MSG_SURFACE_RESIZE, &r, sizeof(r));
+			break;
+		}
+		case 11: {
+			const struct xwm_surface_fullscreen f = { id, between(0, 1) };
+			add_message(XWM_MSG_SURFACE_FULLSCREEN, &f, sizeof(f));
 			break;
 		}
 		case 10: { // something that's newer than us
@@ -638,6 +643,31 @@ static void check_said(void){
 	}
 }
 
+// Is one that has all of the screen in the middle of it, with nothing around it ? And does what's drawn have all that changed ?
+static u32 full_seen = 0;
+static void check_full(void){
+	static draw_colour screen[WIDTH * HEIGHT];
+	const draw_picture on = { screen, WIDTH, HEIGHT, WIDTH };
+	for(struct screen *s = NULL; (s = screen_next(s)) != NULL;){
+		const struct window *w = window_front(s, EVERYONE);
+		if(w == NULL || w->space != space_screen) continue;
+		const struct rect g = window_geometry(w);
+		if(w->x < 0 || w->y < 0 || (g.width <= WIDTH && 2 * w->x + g.width != WIDTH && 2 * w->x + g.width != WIDTH - 1)) failed("a window isn't in the middle");
+		if(window_has_frame(w) || window_close_box(s, w).width != 0) failed("a window with all of the screen has a title");
+		if(!s->shown || !one_in(20)) continue;
+		bool others = false;
+		for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next) others |= seat_has_box(seat) || rect_has(seat_pointer_rect(seat), 0, HEIGHT - 1);
+		desktop_draw(s, &on, 0, 0);
+		int x, y;
+		if(!others && !desktop_has_bar(s) && window_place(w, &x, &y) && y + (int)w->picture.height < HEIGHT && screen[(HEIGHT - 1) * WIDTH] != DRAW_RGB(0, 0, 0)){
+			bool part = false; // (one of its menus could be there)
+			for(const struct window *each = w->session->windows; each != NULL; each = each->next) part |= each->parent != 0;
+			if(!part) failed("something's below a window that has all of the screen");
+		}
+		full_seen++;
+	}
+}
+
 // Nobody sees what's locked, but what others were let use while its owner's away
 static u32 seen_locked = 0;
 static void check_locks(void){
@@ -677,6 +707,22 @@ static void check_users(void){
 	}
 }
 
+// With alt and F11, and back again
+static void full_it(struct screen *s, struct seat *seat){
+	const console_keypress alt = { .key = KEY_LEFT_ALT, .state = CONSOLE_KEY_PRESSED }, no_alt = { .key = KEY_LEFT_ALT, .state = CONSOLE_KEY_RELEASED };
+	const struct window *w = window_whole(seat->focus);
+	if(w == NULL) return;
+	const struct window before = *w;
+	seat_key(s, seat, &alt);
+	type(s, seat, KEY_F1 + 10, 0, CONSOLE_KP_ALT);
+	if((w->space == space_screen) == (before.space == space_screen)) failed("alt and F11 didn't do anything");
+	if(before.space != space_screen && one_in(2)){
+		type(s, seat, KEY_F1 + 10, 0, CONSOLE_KP_ALT);
+		if(w->space != before.space || (w->space == space_own && (w->x != before.x || w->y != before.y))) failed("a window isn't back where it was");
+	}
+	seat_key(s, seat, &no_alt);
+}
+
 static void console_step(void){
 	struct screen *s = screen_find(between(1, SCREENS));
 	if(one_in(60)){
@@ -708,6 +754,7 @@ static void console_step(void){
 	if(one_in(300)) log_in(s, seat);
 	if(one_in(100)) share_it(s, seat);
 	if(one_in(400)) lock_it(s, seat);
+	if(one_in(200) && !seat_has_box(seat)) full_it(s, seat);
 	if(one_in(200)) close_box(s, seat);
 	if(one_in(3)){
 		const console_keypress k = { .keymasks = rand() & 0x3F, .key = one_in(2) ? between(0xE0, 0xE7) : between(0, 0x65), .state = between(0, 2) };
@@ -760,6 +807,7 @@ int main(int argc, char **argv){
 		check_said();
 		check_users();
 		check_locks();
+		check_full();
 		screens_draw();
 	}
 	for(int i = 0; i < SESSIONS; i++) if(models[i].cap != 0){
@@ -770,6 +818,7 @@ int main(int argc, char **argv){
 	if(slots_used == 0) failed("nothing went through shared memory");
 	if(closes_seen == 0 || logins == 0 || launched == 0 || used_shared == 0) failed("no window was asked to close or shared, or nobody logged in");
 	if(locks_seen == 0 || unlocks == 0 || guests == 0 || seen_locked == 0) failed("nothing was locked, or unlocked, or used while someone else was away");
+	if(full_seen == 0) failed("no window had all of the screen");
 	printf("GE: PASS (%u of their windows were right, and it said %u things to them, %u of those to close one)\n",
 		(unsigned)frames_checked, (unsigned)messages_seen, (unsigned)closes_seen);
 	return 0;
