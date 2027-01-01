@@ -1,6 +1,6 @@
 //              ---- seat.c ----
 // this source code (making up part of the graphics engine)
-// is copyright 2026 Scott Parlane
+// is copyright 2026-2027 Scott Parlane
 // SPDX-License-Identifier: GPL-3.0-only
 
 // A keyboard and mouse that someone uses together. Where the pointer is and what's held belong to it, not to the screen, as
@@ -263,7 +263,8 @@ void seat_key(struct screen *s, struct seat *seat, const console_keypress *key){
 		return;
 	}
 	if(pressed && key->key == KEY_F1 + 1 && (modifiers(seat) & (1 << 3))){ // alt and F2: a window to start a program with
-		if(!program_ask("launcher", seat_user(s, seat))){
+		// (a program of nobody's would be the system's)
+		if(seat_user(s, seat) != 0 && !program_ask("launcher", seat_user(s, seat))){
 			printf("GE: couldn't start the launcher\n");
 		}
 		return;

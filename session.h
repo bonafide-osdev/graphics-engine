@@ -1,6 +1,6 @@
 //              ---- session.h ----
 // this source code (making up part of the graphics engine)
-// is copyright 2026 Scott Parlane
+// is copyright 2026-2027 Scott Parlane
 // SPDX-License-Identifier: GPL-3.0-only
 
 // Sessions and their windows
@@ -123,7 +123,7 @@ void windows_gone(struct session *n);
 #define WINDOW_CORNER 16 // and how much of the ends of those are for both directions
 
 // The front one of this user's (NULL: they have none), and the next. (EVERYONE: any that this screen shows)
-#define EVERYONE 0
+#define EVERYONE 0xFFFFFFFF // (not 0, which is nobody: they have no windows, and can't use any)
 struct window *window_front(const struct screen *s, u32 user);
 struct window *window_behind(const struct screen *s, u32 user, const struct window *w);
 // The other way: the one at the back, and the next before that
