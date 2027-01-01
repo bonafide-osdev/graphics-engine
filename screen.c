@@ -1,6 +1,6 @@
 //              ---- screen.c ----
 // this source code (making up part of the graphics engine)
-// is copyright 2026 Scott Parlane
+// is copyright 2026-2027 Scott Parlane
 // SPDX-License-Identifier: GPL-3.0-only
 
 // Getting what's drawn onto a screen. We share memory with its driver, in strips, and say which parts to show. Nothing's
@@ -35,17 +35,17 @@ struct screen *screen_of_driver(cap_id driver){
 
 bool screen_has(const struct screen *s, u32 user){
 	const struct seat *seat = s->seats;
-	if(!s->used || s->user == user){
-		return s->used;
+	if(!s->used || user == 0){ // (nobody isn't someone who's there)
+		return false;
 	}
-	while(seat != NULL && seat->user != user){
+	while(s->user != user && seat != NULL && seat->user != user){
 		seat = seat->next;
 	}
-	return seat != NULL && user != 0;
+	return s->user == user || seat != NULL;
 }
 
 u32 screen_user(const struct screen *s, int which){
-	if(which == 0){
+	if(s->user != 0 && which-- == 0){
 		return s->user;
 	}
 	for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
@@ -53,7 +53,7 @@ u32 screen_user(const struct screen *s, int which){
 		while(before != seat && seat_user(s, before) != seat->user){
 			before = before->next;
 		}
-		if(before == seat && seat->user != 0 && seat->user != s->user && --which == 0){
+		if(before == seat && seat->user != 0 && seat->user != s->user && which-- == 0){
 			return seat->user;
 		}
 	}
@@ -69,11 +69,7 @@ const char *screen_name_of(const struct screen *s, u32 user){
 }
 
 bool screen_is_shared(const struct screen *s){
-	const struct seat *seat = s->seats;
-	while(seat != NULL && seat_user(s, seat) == s->user){
-		seat = seat->next;
-	}
-	return seat != NULL;
+	return screen_user(s, 1) != 0;
 }
 
 struct screen *screen_of_user(struct screen *after, u32 user){

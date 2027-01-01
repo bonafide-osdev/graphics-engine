@@ -1,6 +1,6 @@
 //              ---- lock.c ----
 // this source code (making up part of the graphics engine)
-// is copyright 2026 Scott Parlane
+// is copyright 2026-2027 Scott Parlane
 // SPDX-License-Identifier: GPL-3.0-only
 
 // When nobody has used any of a user's seats at a screen for a while, it's locked for them there. Then their windows aren't shown (but for
@@ -20,6 +20,9 @@ static u64 now(void){
 
 bool screen_locked(const struct screen *s, u32 user){
 	const struct seat *seat = s->seats;
+	if(user == 0){
+		return false; // (there's nobody who could unlock it)
+	}
 	if(user == s->user){
 		return s->locked;
 	}
@@ -69,10 +72,10 @@ void seat_used(struct seat *seat){
 
 void screen_entered(struct screen *s, bool locked){
 	s->used_at = now();
-	s->locked = locked;
+	s->locked = locked && s->user != 0;
 	for(struct seat *seat = s->seats; seat != NULL; seat = seat->next){
 		if(seat->user == s->user){
-			seat->locked = locked;
+			seat->locked = s->locked;
 		}
 	}
 }

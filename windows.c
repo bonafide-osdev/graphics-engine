@@ -1,6 +1,6 @@
 //              ---- windows.c ----
 // this source code (making up part of the graphics engine)
-// is copyright 2026 Scott Parlane
+// is copyright 2026-2027 Scott Parlane
 // SPDX-License-Identifier: GPL-3.0-only
 
 // The windows of every session: what they look like, where they are, and which is in front
@@ -46,12 +46,12 @@ bool window_is_shared(const struct screen *s, struct window *w, u32 user){
 
 bool window_lets(const struct screen *s, struct window *w, u32 user){
 	struct window *all = window_whole(w); // (its menus go with it)
-	return !screen_locked(s, user) && (w->session->user == user || (all != NULL && window_is_shared(s, all, user)));
+	return user != 0 && !screen_locked(s, user) && (w->session->user == user || (all != NULL && window_is_shared(s, all, user)));
 }
 
 void window_share(const struct screen *s, struct window *w, u32 user, bool use){
 	const int i = share_of(s, w, user);
-	if(use && i == w->share_count && i < (int)(sizeof(w->shares) / sizeof(w->shares[0]))){
+	if(use && user != 0 && i == w->share_count && i < (int)(sizeof(w->shares) / sizeof(w->shares[0]))){
 		w->shares[w->share_count++] = (struct share){ s->id, user };
 	}else if(!use && i < w->share_count){
 		w->shares[i] = w->shares[--w->share_count];

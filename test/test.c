@@ -533,7 +533,8 @@ static void lock_it(struct screen *s, struct seat *seat){
 		seat_key(s, seat, &alt);
 		type(s, seat, KEY_F1 + 7, 0, CONSOLE_KP_ALT);
 		seat_key(s, seat, &no_alt);
-		if(!screen_locked(s, user) || !login_unlocks(seat)) failed("it can't be locked");
+		if(user == 0 && seat_has_box(seat)) failed("nobody locked it");
+		if(user != 0 && (!screen_locked(s, user) || !login_unlocks(seat))) failed("it can't be locked");
 		return;
 	}
 	if(!login_unlocks(seat)) return;
@@ -693,11 +694,27 @@ static void check_locks(void){
 	}
 }
 
+// A seat that nobody has logged in to can't use, see or start anything, whoever else is there
+static u32 nobodies = 0;
+static void check_nobody(struct screen *s, const struct seat *seat){
+	if(seat->focus != NULL || seat->over != NULL || seat->drag != NULL || seat->closing != NULL || seat->sharing != NULL) failed("nobody can use a window");
+	if(window_front(s, 0) != NULL || screen_has(s, 0) || screen_locked(s, 0)) failed("nobody is someone");
+	for(struct window *w = window_front(s, EVERYONE); w != NULL; w = window_behind(s, EVERYONE, w)){
+		if(window_lets(s, w, 0)) failed("nobody can use a window that's there");
+		nobodies++;
+	}
+	bool others = false;
+	for(const struct seat *each = s->seats; each != NULL; each = each->next) others |= each->user != 0;
+	if(s->user == 0 && (screen_user(s, 0) != 0) != others) failed("those who are at other seats aren't known");
+	if(s->user == 0 && !others && window_front(s, EVERYONE) != NULL) failed("there are windows, and nobody's there");
+}
+
 // Is everyone only using their own ? (And are they shown to someone ?)
 static void check_users(void){
 	for(struct screen *s = NULL; (s = screen_next(s)) != NULL;){
 		for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
 			const u32 user = seat_user(s, seat);
+			if(user == 0) check_nobody(s, seat);
 			if(seat_has_box(seat) && (seat->focus != NULL || seat->over != NULL || seat->pressed != 0)) failed("a program gets what's typed to log in");
 			if(!can_use(s, seat->focus, user)) failed("someone's keys are for another's window");
 			if(!can_use(s, seat->over, user)) failed("someone's mouse is in another's window");
@@ -730,9 +747,9 @@ static void console_step(void){
 		return;
 	}
 	if(!s->shown){
-		graphics_enter e = { .screen = s->id, .user = between(1, 3), .locked = one_in(4) };
+		graphics_enter e = { .screen = s->id, .user = one_in(4) ? 0 : between(1, 3), .locked = one_in(4) };
 		e.name[0] = '0' + e.user;
-		locked_known[s->id] = e.locked;
+		locked_known[s->id] = e.locked && e.user != 0;
 		screen_enter(s, &e);
 		return;
 	}
@@ -818,6 +835,7 @@ int main(int argc, char **argv){
 	if(slots_used == 0) failed("nothing went through shared memory");
 	if(closes_seen == 0 || logins == 0 || launched == 0 || used_shared == 0) failed("no window was asked to close or shared, or nobody logged in");
 	if(locks_seen == 0 || unlocks == 0 || guests == 0 || seen_locked == 0) failed("nothing was locked, or unlocked, or used while someone else was away");
+	if(nobodies == 0) failed("nobody was ever at a seat while someone else had windows there");
 	if(full_seen == 0) failed("no window had all of the screen");
 	printf("GE: PASS (%u of their windows were right, and it said %u things to them, %u of those to close one)\n",
 		(unsigned)frames_checked, (unsigned)messages_seen, (unsigned)closes_seen);
