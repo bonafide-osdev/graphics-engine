@@ -163,11 +163,15 @@ bool window_has_frame(const struct window *w){
 	return w->framed && w->parent == 0 && w->space != space_screen;
 }
 
-struct rect window_close_box(const struct screen *s, const struct window *w){
+bool window_can_close(const struct window *w){
 	enum { has_close = 28 }; // (the first version of the protocol that does)
+	return w->session->version >= has_close;
+}
+
+struct rect window_close_box(const struct screen *s, const struct window *w){
 	const struct rect g = window_geometry(w);
 	const int title = window_title_height(s);
-	if(!window_has_frame(w) || w->session->version < has_close || g.width < 2 * title){ // (it has to be movable too)
+	if(!window_has_frame(w) || !window_can_close(w) || g.width < 2 * title){ // (it has to be movable too)
 		return (struct rect){ 0, 0, 0, 0 };
 	}
 	return (struct rect){ w->x + g.width - title, w->y - title, title, title };

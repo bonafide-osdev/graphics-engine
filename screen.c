@@ -197,6 +197,12 @@ void screen_login(struct screen *s, u32 user, const char *name){
 	is_for(s, user, name, false);
 }
 
+void screen_logout(struct screen *s, const char *name){
+	graphics_login gl = { .header = { GRAPHICS_LOGIN, sizeof(gl) - sizeof(graphics_packet) }, .screen = s->id };
+	console_say(&gl, sizeof(gl));
+	is_for(s, 0, name, false);
+}
+
 void screen_joined(struct screen *s, u32 what){
 	s->joined = what;
 	screen_damage_all(s);
@@ -205,6 +211,9 @@ void screen_joined(struct screen *s, u32 what){
 void screen_leave(struct screen *s){
 	s->shown = false;
 	for(struct seat *seat = s->seats; seat != NULL; seat = seat->next){
+		if(seat->id == 1){
+			logout_close(s, seat); // (the console can do that now)
+		}
 		seat_leave(s, seat);
 	}
 }

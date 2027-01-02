@@ -32,17 +32,21 @@ bool desktop_has_bar(const struct screen *s){
 
 // The bar at the bottom says who it's for
 static void draw_bar(const struct screen *s, const draw_picture *on, int at_x, int at_y){
-	static const char usual[] = "Alt-F8: lock   Alt-F2: start a program   F1: the console", mouse[] = "Click with the mouse that goes with that keyboard";
+	static const char usual[] = "Alt-F8: lock   Alt-F6: log out   Alt-F2: start a program   F1: the console", mouse[] = "Click with the mouse that goes with that keyboard";
 	static const char several[] = "Alt-F8: lock   Alt-F6: log in or out   Alt-F2: start a program   F1: the console";
 	static const char shared[] = "Alt-F7: share   Alt-F6: log in or out   Alt-F2: start a program   F1: the console";
 	static const char locked[] = "Locked. Someone else can have a seat of their own: Alt-F5";
 	static const char login[] = "F1: text", login_mouse[] = "Press both buttons to use a mouse   F1: text";
-	const struct seat *waiting = s->seats;
+	static const char leaving[] = "Logging out when these have closed   Alt-F6: don't";
+	const struct seat *waiting = s->seats, *leaves = s->seats;
 	while(waiting != NULL && !waiting->waiting){
 		waiting = waiting->next;
 	}
+	while(leaves != NULL && !logout_waits(leaves)){
+		leaves = leaves->next;
+	}
 	const bool keys = s->joined & GRAPHICS_HAS_KEYBOARD, has_mouse = s->joined & GRAPHICS_HAS_MOUSE;
-	const char *help = (waiting != NULL) ? mouse : screen_is_login(s) ? (!keys ? "" : has_mouse ? login : login_mouse) : s->locked ? locked : screen_is_shared(s) ? shared : (s->seats != NULL && s->seats->next != NULL) ? several : usual;
+	const char *help = (waiting != NULL) ? mouse : screen_is_login(s) ? (!keys ? "" : has_mouse ? login : login_mouse) : s->locked ? locked : (leaves != NULL) ? leaving : screen_is_shared(s) ? shared : (s->seats != NULL && s->seats->next != NULL) ? several : usual;
 	const int height = desktop_bar_height(s), top = s->height - height - at_y, width = s->font->width;
 	draw_fill(on, 0, top, on->width, height, BAR);
 	const int length = strlen(help);
@@ -158,6 +162,7 @@ void desktop_draw(const struct screen *s, const draw_picture *on, int at_x, int 
 	for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
 		login_draw(s, seat, on, at_x, at_y);
 		share_draw(s, seat, on, at_x, at_y);
+		logout_draw(s, seat, on, at_x, at_y);
 	}
 	for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
 		if(!screen_is_login(s) || (s->joined & GRAPHICS_HAS_MOUSE)){
