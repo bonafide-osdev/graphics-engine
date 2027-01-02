@@ -91,6 +91,7 @@ u32 login_unlocks(const struct seat *seat){
 // Whoever it's locked for isn't here. They're logged out, and their windows stay open for them
 static void someone_else(struct screen *s, struct seat *seat){
 	login_close(s, seat);
+	logout_close(s, seat); // (they could have been waiting for their windows to close)
 	if(seat->id == 1){
 		screen_logout(s, ""); // (that has somewhere to log in)
 		return;

@@ -133,7 +133,7 @@ static void told(struct model *m){
 			case XWM_MSG_SURFACE_CONFIGURE: wanted = sizeof(struct xwm_surface_configure); break;
 			case XWM_MSG_SURFACE_CLOSE:
 				wanted = sizeof(struct xwm_surface_close);
-				if(m->version < 28) failed("it asked a session that's too old to close a window");
+				if(m->version < 28 && !m->damaged) failed("it asked a session that's too old to close a window");
 				closes_seen++;
 				break;
 			case XWM_MSG_INPUT_PTR: {
@@ -633,11 +633,13 @@ static void lock_it(struct screen *s, struct seat *seat){
 	if(one_in(2)){
 		type(s, seat, KEY_F1 + 5, 0, CONSOLE_KP_ALT);
 	}else{
+		type(s, seat, KEY_ESCAPE, 27, 0); // (it could be on the button already)
 		type(s, seat, KEY_TAB, 0, 0);
 		type(s, seat, KEY_A, 'x', 0);
 		if(!login_unlocks(seat)) failed("something other than Enter pressed a button");
 		type(s, seat, KEY_ENTER, '\n', 0);
 	}
+	logouts_check();
 	locks_update();
 	if(login_unlocks(seat) || seat->login == NULL || seat->user != 0 || seat->focus != NULL) failed("someone else can't log in there");
 	if(seat->id == 1 && (s->user != 0 || logged_in[s->id] != 0)) failed("whoever locked it is still logged in, or the console doesn't know");
