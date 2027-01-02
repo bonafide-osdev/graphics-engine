@@ -81,12 +81,14 @@ struct rect seat_pointer_rect(const struct seat *seat);
 // Draw that. at: where on the screen the picture's top left is
 void seat_draw(const struct seat *seat, const draw_picture *on, int at_x, int at_y);
 
-// ---- login.c: a window of ours for someone to log in at a seat ----
+// ---- login.c: a window of ours for someone to log in at a seat, and the login screen ----
 // (unlocks: it's only for whoever's there already, to have their windows back)
 void login_open(struct screen *s, struct seat *seat, bool unlocks);
 u32 login_unlocks(const struct seat *seat); // who it's open for, if it's for that (or 0)
 void login_close(struct screen *s, struct seat *seat);
 void login_key(struct screen *s, struct seat *seat, const console_keypress *key);
+// What's around that on the login screen
+void login_screen_draw(const struct screen *s, const draw_picture *on, int at_x, int at_y);
 void login_draw(const struct screen *s, const struct seat *seat, const draw_picture *on, int at_x, int at_y);
 // Where that is, or the one below. (A seat only has one of them at a time)
 struct rect box_rect(const struct screen *s, const struct seat *seat);
@@ -139,7 +141,8 @@ struct screen {
 	u32 user; // who's looking at it. (Others can be too: see seat.user)
 	bool locked; // that one has to give their password
 	u64 used_at; // when they got here
-	char name[32];
+	char name[32]; // (if nobody is, the last one's)
+	u32 joined; // GRAPHICS_HAS_*
 };
 
 struct screen *screen_find(u32 id);
@@ -158,6 +161,11 @@ struct screen *screen_of_user(struct screen *after, u32 user);
 void screen_add(const graphics_screen *gs, cap_id driver);
 void screen_driver_gone(struct screen *s);
 void screen_enter(struct screen *s, const graphics_enter *enter);
+// Has nobody logged in, at any of its seats ? Then it's the login screen
+bool screen_is_login(const struct screen *s);
+// Someone has, at the first
+void screen_login(struct screen *s, u32 user, const char *name);
+void screen_joined(struct screen *s, u32 what);
 void screen_leave(struct screen *s);
 // Something here has changed
 void screen_damage(struct screen *s, struct rect r);

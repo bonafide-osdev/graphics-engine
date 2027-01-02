@@ -110,7 +110,10 @@ void locks_check_time(void){
 void locks_update(void){
 	for(struct screen *s = NULL; (s = screen_next(s)) != NULL;){
 		for(struct seat *seat = s->seats; seat != NULL; seat = seat->next){
-			const bool locked = screen_locked(s, seat_user(s, seat));
+			const bool locked = screen_locked(s, seat_user(s, seat)), nobody = seat->id == 1 && s->used && s->user == 0;
+			if(!nobody && seat->id == 1 && seat->login != NULL && login_unlocks(seat) == 0){
+				seat_box_done(s, seat);
+			}
 			if(locked && login_unlocks(seat) != 0 && login_unlocks(seat) != seat_user(s, seat)){
 				login_close(s, seat); // (that was for someone who isn't there any more)
 			}
@@ -120,6 +123,12 @@ void locks_update(void){
 				seat_locked(s, seat);
 			}else if(!locked && login_unlocks(seat) != 0){
 				seat_box_done(s, seat);
+			}
+			// (the first seat's user is the console's, so it always has a way to log in until there is one)
+			if(nobody && seat->login == NULL){
+				share_close(s, seat);
+				login_open(s, seat, false);
+				seat_locked(s, seat);
 			}
 		}
 	}

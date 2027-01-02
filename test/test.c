@@ -160,11 +160,18 @@ u32 auth_check_user(const char *name, const char *pass){
 	return (strcmp(pass, "right") == 0) ? atoi(name) : 0;
 }
 
+static u32 logged_in[SCREENS + 1]; // who the console's been told has (0: nobody since it asked)
 static bool locked_known[SCREENS + 1]; // what the console's been told
 static u32 locks_seen = 0, unlocks = 0;
 
 void console_say(void *packet, size_t size){
 	const graphics_locked *gl = packet;
+	const graphics_login *in = packet;
+	if(size == sizeof(*in) && in->header.type == GRAPHICS_LOGIN){
+		if(in->header.data_length != size - sizeof(in->header) || in->user < 1 || in->user > 3 || in->name[0] != (char)('0' + in->user)) failed("the console was told that someone odd logged in");
+		logged_in[in->screen] = in->user;
+		return;
+	}
 	if(size != sizeof(*gl) || gl->header.type != GRAPHICS_LOCKED || gl->header.data_length != size - sizeof(gl->header)) failed("the console was told something odd");
 	locked_known[gl->screen] = gl->locked;
 	locks_seen += gl->locked;
@@ -505,6 +512,11 @@ static void password(struct screen *s, struct seat *seat, const char *pass){
 // Finish with whatever box is open. false: it's still locked
 static bool close_box(struct screen *s, struct seat *seat){
 	while(seat_has_box(seat)){
+		if(seat->id == 1 && seat->login != NULL && !login_unlocks(seat)){ // (the login screen's doesn't close)
+			type(s, seat, KEY_ESCAPE, 27, 0);
+			if(seat->login == NULL || s->user != 0) failed("the login screen can be closed");
+			return false;
+		}
 		if(!login_unlocks(seat)){
 			type(s, seat, KEY_ESCAPE, 27, 0);
 			locks_update();
@@ -551,11 +563,31 @@ static void lock_it(struct screen *s, struct seat *seat){
 	}
 }
 
+// Someone logs in at the login screen, or gets it wrong
+static u32 first_logins = 0;
+static void log_in_first(struct screen *s, struct seat *seat){
+	const char user = between('1', '3');
+	const bool right = one_in(2);
+	logged_in[s->id] = 0;
+	type(s, seat, KEY_ESCAPE, 27, 0);
+	type(s, seat, KEY_A, user, 0);
+	type(s, seat, KEY_ENTER, '\n', 0);
+	password(s, seat, right ? "right" : "wrong");
+	if(s->user != (right ? (u32)user - '0' : 0) || logged_in[s->id] != s->user) failed("the login screen let the wrong one in, or the console doesn't know");
+	if(right != (seat->login == NULL)) failed("the login screen's still there, or it's gone");
+	if(right && seat->focus != window_front(s, s->user)) failed("they haven't got their window");
+	first_logins += right;
+}
+
 // Someone logs in at one, or gets it wrong, or whoever was there has finished
 static void log_in(struct screen *s, struct seat *seat){
 	const console_keypress alt = { .key = KEY_LEFT_ALT, .state = CONSOLE_KEY_PRESSED }, no_alt = { .key = KEY_LEFT_ALT, .state = CONSOLE_KEY_RELEASED };
 	const u32 before = seat_user(s, seat);
 	const bool was = seat->user != 0;
+	if(seat->id == 1 && s->user == 0 && seat->login != NULL){
+		log_in_first(s, seat);
+		return;
+	}
 	if(!close_box(s, seat)) return;
 	seat_key(s, seat, &alt);
 	type(s, seat, KEY_F1 + 5, 0, CONSOLE_KP_ALT);
@@ -751,6 +783,7 @@ static void console_step(void){
 		e.name[0] = '0' + e.user;
 		locked_known[s->id] = e.locked && e.user != 0;
 		screen_enter(s, &e);
+		if(one_in(3)) screen_joined(s, between(0, 3));
 		return;
 	}
 	if(one_in(200)) seat_state(s, between(1, 3), between(GRAPHICS_SEAT_WAITING, GRAPHICS_SEAT_GONE));
@@ -835,6 +868,7 @@ int main(int argc, char **argv){
 	if(slots_used == 0) failed("nothing went through shared memory");
 	if(closes_seen == 0 || logins == 0 || launched == 0 || used_shared == 0) failed("no window was asked to close or shared, or nobody logged in");
 	if(locks_seen == 0 || unlocks == 0 || guests == 0 || seen_locked == 0) failed("nothing was locked, or unlocked, or used while someone else was away");
+	if(first_logins == 0) failed("nobody used the login screen");
 	if(nobodies == 0) failed("nobody was ever at a seat while someone else had windows there");
 	if(full_seen == 0) failed("no window had all of the screen");
 	printf("GE: PASS (%u of their windows were right, and it said %u things to them, %u of those to close one)\n",
