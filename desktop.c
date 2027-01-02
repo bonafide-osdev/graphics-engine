@@ -1,6 +1,6 @@
 //              ---- desktop.c ----
 // this source code (making up part of the graphics engine)
-// is copyright 2026 Scott Parlane
+// is copyright 2026-2027 Scott Parlane
 // SPDX-License-Identifier: GPL-3.0-only
 
 // What's on a screen, from the back to the front
@@ -10,7 +10,6 @@
 
 #include "session.h"
 
-#define BACKGROUND DRAW_RGB(0x2B, 0x4C, 0x6F)
 #define BAR DRAW_RGB(0x20, 0x20, 0x20)
 #define BAR_TEXT DRAW_RGB(0xE0, 0xE0, 0xE0)
 #define BAR_SPACE 4 // (above and below its text)
@@ -37,18 +36,22 @@ static void draw_bar(const struct screen *s, const draw_picture *on, int at_x, i
 	static const char several[] = "Alt-F8: lock   Alt-F6: log in or out   Alt-F2: start a program   F1: the console";
 	static const char shared[] = "Alt-F7: share   Alt-F6: log in or out   Alt-F2: start a program   F1: the console";
 	static const char locked[] = "Locked. Someone else can have a seat of their own: Alt-F5";
+	static const char login[] = "F1: text", login_mouse[] = "Press both buttons to use a mouse   F1: text";
 	const struct seat *waiting = s->seats;
 	while(waiting != NULL && !waiting->waiting){
 		waiting = waiting->next;
 	}
-	const char *help = (waiting != NULL) ? mouse : s->locked ? locked : screen_is_shared(s) ? shared : (s->seats != NULL && s->seats->next != NULL) ? several : usual;
+	const bool keys = s->joined & GRAPHICS_HAS_KEYBOARD, has_mouse = s->joined & GRAPHICS_HAS_MOUSE;
+	const char *help = (waiting != NULL) ? mouse : screen_is_login(s) ? (!keys ? "" : has_mouse ? login : login_mouse) : s->locked ? locked : screen_is_shared(s) ? shared : (s->seats != NULL && s->seats->next != NULL) ? several : usual;
 	const int height = desktop_bar_height(s), top = s->height - height - at_y, width = s->font->width;
 	draw_fill(on, 0, top, on->width, height, BAR);
 	const int length = strlen(help);
 	draw_text(on, s->font, s->width - (length + 1) * width - at_x, top + BAR_SPACE, help, length, BAR_TEXT, BAR);
 	int x = width - at_x;
-	draw_text(on, s->font, x, top + BAR_SPACE, s->name, strlen(s->name), BAR_TEXT, BAR);
-	x += (strlen(s->name) + 2) * width;
+	if(s->user != 0){
+		draw_text(on, s->font, x, top + BAR_SPACE, s->name, strlen(s->name), BAR_TEXT, BAR);
+		x += (strlen(s->name) + 2) * width;
+	}
 	for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
 		if(seat->user != 0){ // (each in its colour)
 			draw_text(on, s->font, x, top + BAR_SPACE, seat->name, strlen(seat->name), DRAW_RGB(255, 255, 255), seat_colour(seat));
@@ -136,7 +139,7 @@ void desktop_draw(const struct screen *s, const draw_picture *on, int at_x, int 
 		from = window_behind(s, EVERYONE, from);
 	}
 	if(from == NULL){
-		draw_fill(on, 0, 0, on->width, on->height, BACKGROUND);
+		draw_fill(on, 0, 0, on->width, on->height, DESKTOP_BACKGROUND);
 	}
 	for(const struct window *w = (from != NULL) ? from : window_back(s, EVERYONE); w != NULL; w = window_before(s, EVERYONE, w)){
 		if(w->space == space_screen){
@@ -149,11 +152,16 @@ void desktop_draw(const struct screen *s, const draw_picture *on, int at_x, int 
 	if(desktop_has_bar(s)){
 		draw_bar(s, on, at_x, at_y);
 	}
+	if(screen_is_login(s)){
+		login_screen_draw(s, on, at_x, at_y);
+	}
 	for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
 		login_draw(s, seat, on, at_x, at_y);
 		share_draw(s, seat, on, at_x, at_y);
 	}
 	for(const struct seat *seat = s->seats; seat != NULL; seat = seat->next){
-		seat_draw(seat, on, at_x, at_y);
+		if(!screen_is_login(s) || (s->joined & GRAPHICS_HAS_MOUSE)){
+			seat_draw(seat, on, at_x, at_y);
+		}
 	}
 }

@@ -1,6 +1,6 @@
 //              ---- main.c ----
 // this source code (making up part of the graphics engine)
-// is copyright 2026 Scott Parlane
+// is copyright 2026-2027 Scott Parlane
 // SPDX-License-Identifier: GPL-3.0-only
 
 // The graphics engine shows windows. The console lends it screens, keyboards and mice (see graphics/engine.h)
@@ -24,6 +24,7 @@ union packet {
 	graphics_pointer pointer;
 	graphics_seat seat;
 	graphics_lock lock;
+	graphics_joined joined;
 	graphics_show_packet show;
 	graphics_data data;
 	u8 room[sizeof(graphics_data) + GRAPHICS_DATA_MAX];
@@ -74,6 +75,8 @@ static void from_console(const union packet *p, size_t size, cap_id cap){
 		screen_enter(s, &p->enter);
 	}else if(size == sizeof(p->leave) && type == GRAPHICS_LEAVE){
 		screen_leave(s);
+	}else if(size == sizeof(p->joined) && type == GRAPHICS_JOINED){
+		screen_joined(s, p->joined.what);
 	}else if(size == sizeof(p->key) && type == GRAPHICS_KEY && (seat = seat_find(s, p->key.seat)) != NULL){
 		seat_key(s, seat, &p->key.key);
 	}else if(size == sizeof(p->pointer) && type == GRAPHICS_POINTER && (seat = seat_find(s, p->pointer.seat)) != NULL){

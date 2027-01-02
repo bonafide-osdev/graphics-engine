@@ -6,6 +6,7 @@
 // Getting what's drawn onto a screen. We share memory with its driver, in strips, and say which parts to show. Nothing's
 // drawn while the driver's doing that, so what changes until it's done is all drawn together, and we can't get ahead of it
 
+#include "stdio.h"
 #include "stdlib.h"
 #include "string.h"
 #include "sys/os.h"
@@ -156,19 +157,49 @@ void screen_add(const graphics_screen *gs, cap_id driver){
 	screen_damage_all(s);
 }
 
-void screen_enter(struct screen *s, const graphics_enter *enter){
-	memcpy(s->name, enter->name, sizeof(s->name));
-	s->name[sizeof(s->name) - 1] = '\0';
-	const bool same = s->used && s->user == enter->user;
-	s->user = enter->user;
+static void is_for(struct screen *s, u32 user, const char *name, bool locked){
+	const bool same = s->used && s->user == user;
+	snprintf(s->name, sizeof(s->name), "%s", name);
+	s->user = user;
 	s->used = s->shown = true;
-	screen_entered(s, enter->locked != 0);
+	screen_entered(s, locked);
 	seat_find(s, 1); // (so there's a pointer before it's moved)
 	seats_enter(s, same);
 	sessions_output(s->user, s->width, s->height);
 	windows_fit(s, s->user);
 	screen_damage_all(s);
-	printf("GE: screen %u is for '%s'\n", (unsigned)s->id, s->name);
+	if(user != 0){
+		printf("GE: screen %u is for '%s'\n", (unsigned)s->id, s->name);
+	}else{
+		printf("GE: screen %u is for whoever logs in\n", (unsigned)s->id);
+	}
+}
+
+void screen_enter(struct screen *s, const graphics_enter *enter){
+	char name[sizeof(enter->name)];
+	memcpy(name, enter->name, sizeof(name));
+	name[sizeof(name) - 1] = '\0';
+	is_for(s, enter->user, name, enter->locked != 0);
+}
+
+bool screen_is_login(const struct screen *s){
+	return s->used && screen_user(s, 0) == 0;
+}
+
+void screen_login(struct screen *s, u32 user, const char *name){
+	graphics_login gl = {
+		.header = { GRAPHICS_LOGIN, sizeof(gl) - sizeof(graphics_packet) },
+		.screen = s->id,
+		.user = user,
+	};
+	snprintf(gl.name, sizeof(gl.name), "%s", name);
+	console_say(&gl, sizeof(gl)); // (before anything about locking)
+	is_for(s, user, name, false);
+}
+
+void screen_joined(struct screen *s, u32 what){
+	s->joined = what;
+	screen_damage_all(s);
 }
 
 void screen_leave(struct screen *s){

@@ -119,6 +119,7 @@ bool window_frame(struct session *n, const struct xwm_frame *f, const struct xwm
 void window_frame_done(struct session *n, const struct xwm_frame *f, const struct xwm_rect *rects);
 void windows_gone(struct session *n);
 
+#define DESKTOP_BACKGROUND DRAW_RGB(0x2B, 0x4C, 0x6F)
 #define WINDOW_EDGE 4 // how wide its edges are
 #define WINDOW_CORNER 16 // and how much of the ends of those are for both directions
 
