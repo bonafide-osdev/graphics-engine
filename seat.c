@@ -88,12 +88,14 @@ static u32 now_ms(void){
 
 // ---- Our own windows ----
 bool seat_has_box(const struct seat *seat){
-	return seat->login != NULL || seat->sharing != NULL;
+	return seat->login != NULL || seat->sharing != NULL || logout_asks(seat);
 }
 
 static void box_key(struct screen *s, struct seat *seat, const console_keypress *key){
 	if(seat->login != NULL){
 		login_key(s, seat, key);
+	}else if(logout_asks(seat)){
+		logout_key(s, seat, key);
 	}else{
 		share_key(s, seat, key);
 	}
@@ -171,12 +173,16 @@ static void set_focus(struct seat *seat, struct window *w){
 
 // Someone else wants to use this one, or whoever that was has finished
 static void change_user(struct screen *s, struct seat *seat){
-	if(seat->user != 0){
-		seat_user_is(s, seat, 0, "");
+	if(logout_waits(seat)){
+		logout_close(s, seat); // (they've changed their mind)
 		return;
 	}
-	login_open(s, seat, false);
-	if(seat->login != NULL){
+	if(seat->user != 0 || seat->id == 1){
+		logout_ask(s, seat);
+	}else{
+		login_open(s, seat, false);
+	}
+	if(seat_has_box(seat)){
 		seat_leave(s, seat);
 		set_focus(seat, NULL);
 	}
@@ -195,6 +201,17 @@ static void share(struct screen *s, struct seat *seat){
 	}
 }
 
+void seat_logout(struct screen *s, struct seat *seat){
+	logout_close(s, seat);
+	if(seat->id == 1){ // (that's the console's user)
+		char name[sizeof(s->name)];
+		memcpy(name, s->name, sizeof(name));
+		screen_logout(s, name);
+	}else{
+		seat_user_is(s, seat, 0, "");
+	}
+}
+
 void seat_locked(struct screen *s, struct seat *seat){
 	seat_leave(s, seat);
 	set_focus(seat, NULL);
@@ -204,6 +221,9 @@ void seat_box_done(struct screen *s, struct seat *seat){
 	struct window *w = share_window(seat);
 	login_close(s, seat);
 	share_close(s, seat);
+	if(logout_asks(seat)){
+		logout_close(s, seat);
+	}
 	set_focus(seat, (w != NULL) ? w : window_front(s, seat_user(s, seat)));
 }
 
@@ -231,8 +251,8 @@ void seat_key(struct screen *s, struct seat *seat, const console_keypress *key){
 		}
 		return;
 	}
-	if(pressed && key->key == KEY_F1 + 5 && (modifiers(seat) & (1 << 3)) && seat->id != 1){ // alt and F6
-		change_user(s, seat); // (the first is always whoever logged in to the console)
+	if(pressed && key->key == KEY_F1 + 5 && (modifiers(seat) & (1 << 3))){ // alt and F6
+		change_user(s, seat);
 		return;
 	}
 	if(pressed && key->key == KEY_F1 + 6 && (modifiers(seat) & (1 << 3))){ // alt and F7
@@ -569,6 +589,7 @@ void seat_state(struct screen *s, u32 id, u32 state){
 		set_focus(seat, NULL);
 		login_close(s, seat);
 		share_close(s, seat);
+		logout_close(s, seat);
 		while(*at != seat){
 			at = &(*at)->next;
 		}

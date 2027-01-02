@@ -146,6 +146,7 @@ void window_move(struct window *w, int x, int y);
 void window_resize(struct window *w, int width, int height);
 // Ask it to close: it might not, or might ask something first
 void window_close(struct window *w);
+bool window_can_close(const struct window *w); // its session knows what that is
 void window_active(struct window *w, bool active);
 // Say how it is now, after any of those that it has to be told about
 void window_configure(struct window *w);

@@ -124,6 +124,7 @@ static void after(void){
 	for(auth_service_cap kept; auth_kept_client(&kept);){
 		client_add(&kept);
 	}
+	logouts_check();
 	locks_update();
 	seats_look();
 	sessions_check(); // (last, as any of those could have found that one's gone)

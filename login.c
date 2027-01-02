@@ -19,6 +19,7 @@
 
 #define PAPER DRAW_RGB(0xE8, 0xE8, 0xE4)
 #define BOX DRAW_RGB(0xFF, 0xFF, 0xFF)
+#define BUTTON DRAW_RGB(0xC4, 0xC4, 0xC0)
 #define INK DRAW_RGB(0x18, 0x18, 0x18)
 #define TITLE_TEXT DRAW_RGB(0xF0, 0xF0, 0xF0)
 #define COLUMNS 48
@@ -29,6 +30,7 @@
 struct login {
 	u32 unlocks; // it's only for the password of this user, who's there (0: it's for anyone to log in)
 	bool on_password; // which one is being typed
+	bool on_other; // or it's "Someone else", when it's locked
 	bool wrong; // the last was
 	char name[32];
 	char password[64];
@@ -86,6 +88,20 @@ u32 login_unlocks(const struct seat *seat){
 	return (seat->login != NULL) ? seat->login->unlocks : 0;
 }
 
+// Whoever it's locked for isn't here. They're logged out, and their windows stay open for them
+static void someone_else(struct screen *s, struct seat *seat){
+	login_close(s, seat);
+	if(seat->id == 1){
+		screen_logout(s, ""); // (that has somewhere to log in)
+		return;
+	}
+	if(seat->user != 0){
+		seat_user_is(s, seat, 0, "");
+	}
+	login_open(s, seat, false);
+	seat_locked(s, seat);
+}
+
 static void check(struct screen *s, struct seat *seat){
 	struct login *l = seat->login;
 	const u32 user = auth_check_user(l->name, l->password);
@@ -115,11 +131,15 @@ void login_key(struct screen *s, struct seat *seat, const console_keypress *key)
 	const size_t length = strlen(field), most = (l->on_password ? sizeof(l->password) : sizeof(l->name)) - 1;
 	const bool again = key->state == CONSOLE_KEY_AGAIN;
 	screen_damage(s, box_rect(s, seat));
-	if(l->unlocks != 0 && key->key == KEY_F1 + 5 && (key->keymasks & CONSOLE_KP_ALT) && seat->id != 1 && seat->user == 0){
-		login_close(s, seat); // alt and F6: it's someone else
-		login_open(s, seat, false);
-	}else if(l->unlocks != 0 && (key->key == KEY_ESCAPE || key->key == KEY_TAB)){
+	if(l->unlocks != 0 && !again && ((key->key == KEY_F1 + 5 && (key->keymasks & CONSOLE_KP_ALT)) || (key->value == '\n' && l->on_other))){
+		someone_else(s, seat); // (or alt and F6)
+	}else if(l->unlocks != 0 && key->key == KEY_TAB && !again){
+		l->on_other = !l->on_other;
+	}else if(l->unlocks != 0 && key->key == KEY_ESCAPE){
 		memset(l->password, 0, sizeof(l->password));
+		l->on_other = false;
+	}else if(l->on_other){
+		return; // (what's typed isn't for the password)
 	}else if(key->key == KEY_ESCAPE && seat->id == 1){ // (there's nothing to go back to)
 		memset(l->name, 0, sizeof(l->name));
 		memset(l->password, 0, sizeof(l->password));
@@ -159,6 +179,13 @@ static void draw_field(const struct screen *s, const draw_picture *on, int x, in
 	}
 }
 
+int box_button(const struct screen *s, const draw_picture *on, int x, int y, const char *what, bool chosen, draw_colour colour){
+	const int length = strlen(what), width = s->font->width, height = s->font->height;
+	draw_fill(on, x, y - 3, (length + 2) * width, height + 6, chosen ? colour : BUTTON);
+	draw_text(on, s->font, x + width, y, what, length, chosen ? TITLE_TEXT : INK, chosen ? colour : BUTTON);
+	return (length + 2) * width;
+}
+
 void login_screen_draw(const struct screen *s, const draw_picture *on, int at_x, int at_y){
 	static const char name[] = "BFOS", join[] = "Press ctrl-";
 	const draw_font *large = draw_font_for(0xFFFF);
@@ -187,8 +214,12 @@ void login_draw(const struct screen *s, const struct seat *seat, const draw_pict
 	text(s, on, x + width, y + 2 * height, "Name:", INK, PAPER);
 	draw_field(s, on, x + FIELD_AT * width, y + 2 * height, l->name, false, !l->on_password);
 	text(s, on, x + width, y + 3 * height + height / 2, "Password:", INK, PAPER);
-	draw_field(s, on, x + FIELD_AT * width, y + 3 * height + height / 2, l->password, true, l->on_password);
+	draw_field(s, on, x + FIELD_AT * width, y + 3 * height + height / 2, l->password, true, l->on_password && !l->on_other);
 	const char *help = (l->unlocks == 0) ? (first ? "Enter logs in" : "Enter logs in, and Escape closes this")
-		: (seat->id != 1 && seat->user == 0) ? "Alt-F6 if you're someone else" : "Your windows are still there";
+		: "Your windows are still there";
 	text(s, on, x + width, y + 5 * height + height / 4, l->wrong ? "Sorry, that's not right" : help, INK, PAPER);
+	if(l->unlocks != 0){
+		static const char other[] = "Someone else";
+		box_button(s, on, x + r.width - (sizeof(other) + 2) * width, y + 5 * height + height / 4, other, l->on_other, colour);
+	}
 }

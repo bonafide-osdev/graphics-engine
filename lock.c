@@ -119,6 +119,9 @@ void locks_update(void){
 			}
 			if(locked && seat->login == NULL){
 				share_close(s, seat);
+				if(logout_asks(seat)){
+					logout_close(s, seat);
+				}
 				login_open(s, seat, true);
 				seat_locked(s, seat);
 			}else if(!locked && login_unlocks(seat) != 0){
@@ -127,6 +130,7 @@ void locks_update(void){
 			// (the first seat's user is the console's, so it always has a way to log in until there is one)
 			if(nobody && seat->login == NULL){
 				share_close(s, seat);
+				logout_close(s, seat);
 				login_open(s, seat, false);
 				seat_locked(s, seat);
 			}

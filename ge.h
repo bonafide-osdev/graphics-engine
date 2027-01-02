@@ -47,6 +47,7 @@ struct seat {
 	char name[32];
 	struct login *login; // someone is (NULL: no)
 	struct sharing *sharing; // someone's saying who can use a window (NULL: no)
+	struct leaving *leaving; // someone's logging out, and has windows (NULL: no)
 	u32 turn; // it goes up each time that any of the screen's seats do something, so the latest has the most
 	u64 used_at; // when that was
 	bool locked; // (if someone logged in here) see lock.c
@@ -72,9 +73,11 @@ u32 seat_user(const struct screen *s, const struct seat *seat);
 void seats_look(void);
 // Is a window of ours open here (see below) ? What's typed is for that
 bool seat_has_box(const struct seat *seat);
+// Whoever's there has logged out. (Their windows stay open)
+void seat_logout(struct screen *s, struct seat *seat);
 // It's been locked, so what's held and what's typed isn't for its windows any more
 void seat_locked(struct screen *s, struct seat *seat);
-// They've finished with it
+// They've finished with it, and with what's in it
 void seat_box_done(struct screen *s, struct seat *seat);
 // Where a pointer is drawn
 struct rect seat_pointer_rect(const struct seat *seat);
@@ -90,8 +93,10 @@ void login_key(struct screen *s, struct seat *seat, const console_keypress *key)
 // What's around that on the login screen
 void login_screen_draw(const struct screen *s, const draw_picture *on, int at_x, int at_y);
 void login_draw(const struct screen *s, const struct seat *seat, const draw_picture *on, int at_x, int at_y);
-// Where that is, or the one below. (A seat only has one of them at a time)
+// Where that is, or one of those below. (A seat only has one of them at a time)
 struct rect box_rect(const struct screen *s, const struct seat *seat);
+// Draw something in one that can be chosen. Returns how wide it is
+int box_button(const struct screen *s, const draw_picture *on, int x, int y, const char *what, bool chosen, draw_colour colour);
 // Is any of them here ?
 bool box_at(const struct screen *s, int x, int y);
 
@@ -101,6 +106,17 @@ void share_close(struct screen *s, struct seat *seat);
 struct window *share_window(const struct seat *seat);
 void share_key(struct screen *s, struct seat *seat, const console_keypress *key);
 void share_draw(const struct screen *s, const struct seat *seat, const draw_picture *on, int at_x, int at_y);
+
+// ---- logout.c: and one for what happens to someone's windows when they log out ----
+// They want to. (If they have no windows, or have another seat here, there's nothing to ask)
+void logout_ask(struct screen *s, struct seat *seat);
+void logout_close(struct screen *s, struct seat *seat); // or not any more
+bool logout_asks(const struct seat *seat); // it's open
+bool logout_waits(const struct seat *seat); // and now their windows are closing
+// Those that have finished waiting are logged out
+void logouts_check(void);
+void logout_key(struct screen *s, struct seat *seat, const console_keypress *key);
+void logout_draw(const struct screen *s, const struct seat *seat, const draw_picture *on, int at_x, int at_y);
 
 // ---- lock.c: when someone's gone away ----
 // Is it, for this user ?
@@ -165,6 +181,8 @@ void screen_enter(struct screen *s, const graphics_enter *enter);
 bool screen_is_login(const struct screen *s);
 // Someone has, at the first
 void screen_login(struct screen *s, u32 user, const char *name);
+// And now they've logged out. name: who's most likely to be next
+void screen_logout(struct screen *s, const char *name);
 void screen_joined(struct screen *s, u32 what);
 void screen_leave(struct screen *s);
 // Something here has changed
