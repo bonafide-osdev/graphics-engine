@@ -10,6 +10,7 @@
 #include "stdio.h"
 #include "stdlib.h"
 #include "string.h"
+#include "time.h"
 #include "sys/os.h"
 #include "extra/diag.h"
 #include "auth/auth.h"
@@ -32,6 +33,7 @@ struct login {
 	bool on_password; // which one is being typed
 	bool on_other; // or it's "Someone else", when it's locked
 	bool wrong; // the last was
+	bool pressing; // the mouse is, on the button
 	char name[32];
 	char password[64];
 };
@@ -46,6 +48,15 @@ struct rect box_rect(const struct screen *s, const struct seat *seat){
 		return (struct rect){ (s->width - width) / 2, (s->height - height) / 2, width, height };
 	}
 	return (struct rect){ (s->width - width) / 2, s->height / 8 + slot * (height + s->font->height), width, height };
+}
+
+// Where box_button draws one
+static struct rect button_rect(const struct screen *s, int x, int y, const char *what){
+	return (struct rect){ x, y - 3, ((int)strlen(what) + 2) * s->font->width, s->font->height + 6 };
+}
+
+bool box_button_has(const struct screen *s, int x, int y, const char *what, const struct seat *seat){
+	return rect_has(button_rect(s, x, y, what), seat->x, seat->y);
 }
 
 bool box_at(const struct screen *s, int x, int y){
@@ -161,6 +172,68 @@ void login_key(struct screen *s, struct seat *seat, const console_keypress *key)
 	}
 }
 
+// The button, at the end of the last line
+static const char *button_name(const struct login *l){
+	return (l->unlocks != 0) ? "Someone else" : "Log in";
+}
+
+static int button_x(const struct screen *s, const struct login *l, struct rect r){
+	return r.x + r.width - ((int)strlen(button_name(l)) + 3) * s->font->width;
+}
+
+static int button_y(const struct screen *s, struct rect r){
+	return r.y + 5 * s->font->height + s->font->height / 4;
+}
+
+static bool on_button(const struct screen *s, const struct seat *seat){
+	const struct rect r = box_rect(s, seat);
+	return box_button_has(s, button_x(s, seat->login, r), button_y(s, r), button_name(seat->login), seat);
+}
+
+// Nobody could type in it, so it isn't there
+static bool is_hidden(const struct screen *s, const struct seat *seat){
+	return seat->id == 1 && screen_is_login(s) && !(s->joined & GRAPHICS_HAS_KEYBOARD);
+}
+
+static bool on_field(const struct screen *s, const struct seat *seat, int y){
+	const struct rect r = box_rect(s, seat);
+	return rect_has((struct rect){ r.x, r.y + y - 3, r.width, s->font->height + 6 }, seat->x, seat->y); // (or what it's called)
+}
+
+void login_press(struct screen *s, struct seat *seat){
+	struct login *l = seat->login;
+	const int height = s->font->height;
+	if(is_hidden(s, seat)){
+		return;
+	}
+	if(on_button(s, seat)){
+		l->pressing = true;
+	}else if(on_field(s, seat, 3 * height + height / 2)){
+		l->on_password = true;
+		l->on_other = false;
+	}else if(l->unlocks == 0 && on_field(s, seat, 2 * height)){
+		l->on_password = false;
+	}
+	screen_damage(s, box_rect(s, seat));
+}
+
+void login_release(struct screen *s, struct seat *seat){
+	struct login *l = seat->login;
+	const bool pressed = l->pressing && on_button(s, seat);
+	l->pressing = false;
+	screen_damage(s, box_rect(s, seat));
+	if(!pressed){
+		return; // (moving away from it first is a way not to)
+	}
+	if(l->unlocks != 0){
+		someone_else(s, seat);
+	}else if(l->name[0] == '\0'){
+		l->on_password = false; // (that's what's missing)
+	}else{
+		check(s, seat);
+	}
+}
+
 static void text(const struct screen *s, const draw_picture *on, int x, int y, const char *what, draw_colour colour, draw_colour behind){
 	draw_text(on, s->font, x, y, what, strlen(what), colour, behind);
 }
@@ -181,17 +254,48 @@ static void draw_field(const struct screen *s, const draw_picture *on, int x, in
 }
 
 int box_button(const struct screen *s, const draw_picture *on, int x, int y, const char *what, bool chosen, draw_colour colour){
-	const int length = strlen(what), width = s->font->width, height = s->font->height;
-	draw_fill(on, x, y - 3, (length + 2) * width, height + 6, chosen ? colour : BUTTON);
-	draw_text(on, s->font, x + width, y, what, length, chosen ? TITLE_TEXT : INK, chosen ? colour : BUTTON);
-	return (length + 2) * width;
+	const struct rect r = button_rect(s, x, y, what);
+	draw_fill(on, r.x, r.y, r.width, r.height, chosen ? colour : BUTTON);
+	draw_text(on, s->font, x + s->font->width, y, what, strlen(what), chosen ? TITLE_TEXT : INK, chosen ? colour : BUTTON);
+	return r.width;
+}
+
+// ---- The clock, on the login screen ----
+static char clock_says[48]; // (there are no time zones)
+
+static struct rect clock_rect(const struct screen *s){
+	const int height = s->font->height;
+	return (struct rect){ 0, (s->height - ROWS * height) / 2 - 2 * height, s->width, height };
+}
+
+void login_clock(time_t now){
+	static const char *const days[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+	static const char *const months[] = {
+		"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+	};
+	char is[sizeof(clock_says)] = "";
+	const struct tm *t = localtime(&now);
+	if(t != NULL){
+		snprintf(is, sizeof(is), "%s %d %s, %02d:%02d", days[t->tm_wday], t->tm_mday, months[t->tm_mon], t->tm_hour, t->tm_min);
+	}
+	if(strcmp(is, clock_says) == 0){
+		return;
+	}
+	strcpy(clock_says, is);
+	for(struct screen *s = NULL; (s = screen_next(s)) != NULL;){
+		if(screen_is_login(s)){
+			screen_damage(s, clock_rect(s));
+		}
+	}
 }
 
 void login_screen_draw(const struct screen *s, const draw_picture *on, int at_x, int at_y){
 	static const char name[] = "BFOS", join[] = "Press ctrl-";
 	const draw_font *large = draw_font_for(0xFFFF);
 	const int middle = s->width / 2 - at_x, height = ROWS * s->font->height, top = (s->height - height) / 2 - at_y;
-	draw_text(on, large, middle - (int)strlen(name) * large->width / 2, top - 2 * large->height, name, strlen(name), TITLE_TEXT, DESKTOP_BACKGROUND);
+	const int clock_y = clock_rect(s).y - at_y, length = strlen(clock_says);
+	draw_text(on, large, middle - (int)strlen(name) * large->width / 2, clock_y - large->height - s->font->height / 2, name, strlen(name), TITLE_TEXT, DESKTOP_BACKGROUND);
+	draw_text(on, s->font, middle - length * s->font->width / 2, clock_y, clock_says, length, TITLE_TEXT, DESKTOP_BACKGROUND);
 	if(!(s->joined & GRAPHICS_HAS_KEYBOARD) && s->id <= 9 + 26){ // (and each screen has its own key)
 		char how[48];
 		snprintf(how, sizeof(how), "%s%c to use this keyboard", join, (int)((s->id <= 9) ? '0' + s->id : 'a' + s->id - 10));
@@ -203,8 +307,8 @@ void login_screen_draw(const struct screen *s, const draw_picture *on, int at_x,
 void login_draw(const struct screen *s, const struct seat *seat, const draw_picture *on, int at_x, int at_y){
 	const struct login *l = seat->login;
 	const bool first = seat->id == 1;
-	if(l == NULL || (first && screen_is_login(s) && !(s->joined & GRAPHICS_HAS_KEYBOARD))){
-		return; // (or nobody could type in it)
+	if(l == NULL || is_hidden(s, seat)){
+		return;
 	}
 	const struct rect r = box_rect(s, seat);
 	const int width = s->font->width, height = s->font->height, x = r.x - at_x, y = r.y - at_y;
@@ -216,11 +320,9 @@ void login_draw(const struct screen *s, const struct seat *seat, const draw_pict
 	draw_field(s, on, x + FIELD_AT * width, y + 2 * height, l->name, false, !l->on_password);
 	text(s, on, x + width, y + 3 * height + height / 2, "Password:", INK, PAPER);
 	draw_field(s, on, x + FIELD_AT * width, y + 3 * height + height / 2, l->password, true, l->on_password && !l->on_other);
-	const char *help = (l->unlocks == 0) ? (first ? "Enter logs in" : "Enter logs in, and Escape closes this")
+	const bool caps = seat->locks & CONSOLE_KP_CAPS_LOCK;
+	const char *help = caps ? "Caps lock is on" : (l->unlocks == 0) ? (first ? "Enter logs in" : "Enter logs in, and Escape closes this")
 		: "Your windows are still there";
-	text(s, on, x + width, y + 5 * height + height / 4, l->wrong ? "Sorry, that's not right" : help, INK, PAPER);
-	if(l->unlocks != 0){
-		static const char other[] = "Someone else";
-		box_button(s, on, x + r.width - (sizeof(other) + 2) * width, y + 5 * height + height / 4, other, l->on_other, colour);
-	}
+	text(s, on, x + width, y + 5 * height + height / 4, !l->wrong ? help : caps ? "Not right. Caps lock is on" : "Sorry, that's not right", INK, PAPER);
+	box_button(s, on, button_x(s, l, r) - at_x, button_y(s, r) - at_y, button_name(l), l->on_other || l->pressing, colour);
 }

@@ -160,6 +160,7 @@ int main(void){
 		return 1;
 	}
 	ticks_start();
+	login_clock(time(NULL));
 	printf("GE: started\n");
 	while(1){
 		union packet p;
@@ -167,6 +168,7 @@ int main(void){
 		const size_t size = ipc_recv(&from, &p, sizeof(p), &cap, 1, true);
 		if(size > 0 && from.id == ticks[0].id){
 			locks_check_time();
+			login_clock(time(NULL));
 			after();
 		}else if(size >= sizeof(p.header)){
 			handle_message(from, &p, size, cap);

@@ -503,6 +503,31 @@ static void type(struct screen *s, struct seat *seat, u8 key, char value, u32 ma
 	seat_key(s, seat, &k);
 }
 
+static void point(struct screen *s, struct seat *seat, int x, int y, u32 buttons){
+	const console_pointer p = { .buttons = buttons, .x = x - seat->x, .y = y - seat->y };
+	seat_pointer(s, seat, &p);
+}
+
+// At a character of the box that's open (columns, and half rows). Sometimes what's there is left alone first
+static u32 clicks = 0;
+static void click(struct screen *s, struct seat *seat, int column, int half_row){
+	const struct rect r = box_rect(s, seat);
+	const int x = r.x + column * s->font->width + 2, y = r.y + half_row * s->font->height / 2 + 2;
+	point(s, seat, x, y, 0);
+	if(one_in(3)){
+		const struct login *login = seat->login;
+		const struct leaving *leaving = seat->leaving;
+		const u32 user = seat_user(s, seat);
+		point(s, seat, x, y, 1);
+		point(s, seat, x, r.y + r.height + 5, 1);
+		point(s, seat, x, r.y + r.height + 5, 0);
+		if(seat->login != login || seat->leaving != leaving || seat_user(s, seat) != user) failed("a button was let go of somewhere else, and did something");
+	}
+	point(s, seat, x, y, 1);
+	point(s, seat, x, y, 0);
+	clicks++;
+}
+
 static u32 logins = 0;
 
 static void password(struct screen *s, struct seat *seat, const char *pass){
@@ -580,7 +605,13 @@ static void log_out(struct screen *s, struct seat *seat){
 		chosen = (chosen + (left ? 2 : 1)) % 3;
 	}
 	const u32 closes = closes_seen;
-	if(asks) type(s, seat, KEY_ENTER, '\n', 0);
+	if(asks && one_in(2)){
+		static const int at[] = { 5, 22, 35 }; // (each of the buttons)
+		chosen = between(0, 2);
+		click(s, seat, at[chosen], 7);
+	}else if(asks){
+		type(s, seat, KEY_ENTER, '\n', 0);
+	}
 	if(logout_asks(seat)) failed("it's still asking");
 	if(chosen == 0){
 		if(seat->user != 0 || (seat->id == 1 && (s->user != 0 || logged_in[s->id] != 0))) failed("they're still logged in");
@@ -632,6 +663,9 @@ static void lock_it(struct screen *s, struct seat *seat){
 	const bool stays = has_another(s, seat, user);
 	if(one_in(2)){
 		type(s, seat, KEY_F1 + 5, 0, CONSOLE_KP_ALT);
+	}else if(one_in(2)){
+		click(s, seat, 40, 10);
+		if(s->shown && seat->buttons != 0) failed("the button's still held");
 	}else{
 		type(s, seat, KEY_ESCAPE, 27, 0); // (it could be on the button already)
 		type(s, seat, KEY_TAB, 0, 0);
@@ -663,9 +697,19 @@ static void log_in_first(struct screen *s, struct seat *seat){
 	const bool right = one_in(2);
 	logged_in[s->id] = 0;
 	type(s, seat, KEY_ESCAPE, 27, 0);
-	type(s, seat, KEY_A, user, 0);
-	type(s, seat, KEY_ENTER, '\n', 0);
-	password(s, seat, right ? "right" : "wrong");
+	if(one_in(2) && (s->joined & GRAPHICS_HAS_KEYBOARD)){ // with the mouse, and the password first
+		click(s, seat, 20, 7);
+		for(const char *c = right ? "right" : "wrong"; *c != '\0'; c++) type(s, seat, KEY_A, *c, 0);
+		click(s, seat, 42, 10);
+		if(s->user != 0 || logged_in[s->id] != 0) failed("someone without a name logged in");
+		if(one_in(2)) click(s, seat, 3, 4);
+		type(s, seat, KEY_A, user, 0);
+		click(s, seat, 42, 10);
+	}else{
+		type(s, seat, KEY_A, user, 0);
+		type(s, seat, KEY_ENTER, '\n', 0);
+		password(s, seat, right ? "right" : "wrong");
+	}
 	if(s->user != (right ? (u32)user - '0' : 0) || logged_in[s->id] != s->user) failed("the login screen let the wrong one in, or the console doesn't know");
 	if(right != (seat->login == NULL)) failed("the login screen's still there, or it's gone");
 	if(right && seat->focus != window_front(s, s->user)) failed("they haven't got their window");
@@ -944,6 +988,7 @@ int main(int argc, char **argv){
 		else console_step();
 		other_step();
 		if(one_in(20)) locks_check_time();
+		if(one_in(50)) login_clock((time_t)time * 7919);
 		check_waits();
 		locks_update();
 		seats_look();
@@ -962,6 +1007,7 @@ int main(int argc, char **argv){
 	if(slots_used == 0) failed("nothing went through shared memory");
 	if(closes_seen == 0 || logins == 0 || launched == 0 || used_shared == 0) failed("no window was asked to close or shared, or nobody logged in");
 	if(locks_seen == 0 || unlocks == 0 || guests == 0 || seen_locked == 0) failed("nothing was locked, or unlocked, or used while someone else was away");
+	if(clicks == 0) failed("nobody clicked on a button");
 	if(first_logins == 0) failed("nobody used the login screen");
 	if(kept == 0 || cancelled == 0 || waits == 0 || waited == 0) failed("nobody logged out in each of the ways that there are");
 	if(nobodies == 0) failed("nobody was ever at a seat while someone else had windows there");

@@ -1,10 +1,12 @@
 //              ---- ge.h ----
 // this source code (making up part of the graphics engine)
-// is copyright 2026 Scott Parlane
+// is copyright 2026-2027 Scott Parlane
 // SPDX-License-Identifier: GPL-3.0-only
 
 #ifndef ge_h
 #define ge_h
+
+#include <time.h>
 
 #include "sys/types.h"
 #include "sys/cap.h"
@@ -90,6 +92,11 @@ void login_open(struct screen *s, struct seat *seat, bool unlocks);
 u32 login_unlocks(const struct seat *seat); // who it's open for, if it's for that (or 0)
 void login_close(struct screen *s, struct seat *seat);
 void login_key(struct screen *s, struct seat *seat, const console_keypress *key);
+// The mouse's left button is pressed somewhere, and then it isn't any more
+void login_press(struct screen *s, struct seat *seat);
+void login_release(struct screen *s, struct seat *seat);
+// What the time is, for the login screen
+void login_clock(time_t now);
 // What's around that on the login screen
 void login_screen_draw(const struct screen *s, const draw_picture *on, int at_x, int at_y);
 void login_draw(const struct screen *s, const struct seat *seat, const draw_picture *on, int at_x, int at_y);
@@ -97,6 +104,8 @@ void login_draw(const struct screen *s, const struct seat *seat, const draw_pict
 struct rect box_rect(const struct screen *s, const struct seat *seat);
 // Draw something in one that can be chosen. Returns how wide it is
 int box_button(const struct screen *s, const draw_picture *on, int x, int y, const char *what, bool chosen, draw_colour colour);
+// Is this seat's pointer on that ?
+bool box_button_has(const struct screen *s, int x, int y, const char *what, const struct seat *seat);
 // Is any of them here ?
 bool box_at(const struct screen *s, int x, int y);
 
@@ -116,6 +125,8 @@ bool logout_waits(const struct seat *seat); // and now their windows are closing
 // Those that have finished waiting are logged out
 void logouts_check(void);
 void logout_key(struct screen *s, struct seat *seat, const console_keypress *key);
+void logout_press(struct screen *s, struct seat *seat); // (the same as for logging in)
+void logout_release(struct screen *s, struct seat *seat);
 void logout_draw(const struct screen *s, const struct seat *seat, const draw_picture *on, int at_x, int at_y);
 
 // ---- lock.c: when someone's gone away ----

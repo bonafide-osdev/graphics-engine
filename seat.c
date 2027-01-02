@@ -101,6 +101,22 @@ static void box_key(struct screen *s, struct seat *seat, const console_keypress 
 	}
 }
 
+static void box_press(struct screen *s, struct seat *seat){
+	if(seat->login != NULL){
+		login_press(s, seat);
+	}else if(logout_asks(seat)){
+		logout_press(s, seat);
+	}
+}
+
+static void box_release(struct screen *s, struct seat *seat){
+	if(seat->login != NULL){
+		login_release(s, seat);
+	}else if(logout_asks(seat)){
+		logout_release(s, seat);
+	}
+}
+
 // ---- Its keyboard ----
 // Which keys that change the others are held, as the session's keymap has them
 static u32 modifiers(const struct seat *seat){
@@ -246,6 +262,9 @@ void seat_key(struct screen *s, struct seat *seat, const console_keypress *key){
 	seat->locks = locks;
 	seat->turn = pressed ? ++s->turn : seat->turn;
 	if(seat_has_box(seat)){
+		if(changed){
+			screen_damage(s, box_rect(s, seat)); // (it can say that caps lock is on)
+		}
 		if(pressed){
 			box_key(s, seat, key);
 		}
@@ -430,11 +449,17 @@ static void close_end(const struct screen *s, struct seat *seat){
 	}
 }
 
-static void press(const struct screen *s, struct seat *seat, int button){
+static void press(struct screen *s, struct seat *seat, int button){
+	if(seat_has_box(seat)){
+		if(button == 0){
+			box_press(s, seat);
+		}
+		return;
+	}
 	const struct hit hit = window_at(s, seat->x, seat->y);
 	const bool alt = has_bit(seat->held, KEY_LEFT_ALT);
 	struct window *w = window_whole(ours(s, seat, hit.window));
-	if(seat->drag != NULL || seat->closing != NULL || seat_has_box(seat)){
+	if(seat->drag != NULL || seat->closing != NULL){
 		return;
 	}
 	if(seat->pressed != 0){ // (it's all for the window that the first was in)
@@ -493,6 +518,7 @@ void seat_pointer(struct screen *s, struct seat *seat, const console_pointer *po
 		}else if(i == 0){
 			drag_end(seat);
 			close_end(s, seat);
+			box_release(s, seat); // (last, as it could be someone else's seat then)
 		}
 	}
 	if((pointer->wheel != 0 || pointer->sideways != 0) && seat->over != NULL){

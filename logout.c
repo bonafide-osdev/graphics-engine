@@ -29,6 +29,7 @@ static const struct {
 struct leaving {
 	u32 user; // who is
 	int chosen;
+	bool pressing; // the mouse is, on the one that's chosen
 	bool waiting; // they've answered, and it's once their windows have closed
 };
 
@@ -122,6 +123,35 @@ void logout_key(struct screen *s, struct seat *seat, const console_keypress *key
 	}else if(key->key == KEY_ESCAPE){
 		seat_box_done(s, seat);
 	}else if(key->value == '\n'){
+		choose(s, seat);
+	}
+}
+
+// Which one is the pointer on ? (choices: none)
+static int pointed_at(const struct screen *s, const struct seat *seat){
+	const struct rect r = box_rect(s, seat);
+	const int width = s->font->width, height = s->font->height;
+	int i = 0;
+	for(int x = r.x + width; i < choices && !box_button_has(s, x, r.y + 3 * height + height / 2, choice[i].name, seat); i++){
+		x += (strlen(choice[i].name) + 3) * width;
+	}
+	return i;
+}
+
+void logout_press(struct screen *s, struct seat *seat){
+	const int at = pointed_at(s, seat);
+	if(at != choices){
+		seat->leaving->chosen = at;
+		seat->leaving->pressing = true;
+		screen_damage(s, box_rect(s, seat));
+	}
+}
+
+void logout_release(struct screen *s, struct seat *seat){
+	struct leaving *l = seat->leaving;
+	const bool pressed = l->pressing && pointed_at(s, seat) == l->chosen;
+	l->pressing = false;
+	if(pressed){
 		choose(s, seat);
 	}
 }
