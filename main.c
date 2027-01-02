@@ -132,8 +132,8 @@ static void after(void){
 }
 
 // ---- Time ----
-// A thread sends us a message now and then, so that what's been left can be locked
-#define TICK 2000 // (ms)
+// A thread sends us a message now and then, so that what's been left can be locked, and for the clock
+#define TICK 1000 // (ms)
 static cap_id ticks[2]; // (ours, and the thread's)
 
 static void *send_ticks(void *unused){
@@ -168,6 +168,7 @@ int main(void){
 		const size_t size = ipc_recv(&from, &p, sizeof(p), &cap, 1, true);
 		if(size > 0 && from.id == ticks[0].id){
 			locks_check_time();
+			logins_count_down();
 			login_clock(time(NULL));
 			after();
 		}else if(size >= sizeof(p.header)){

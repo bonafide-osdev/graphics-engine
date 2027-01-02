@@ -67,9 +67,9 @@ static struct model *model_of(u32 cap){
 // ---- What the kernel does ----
 static struct { u32 cap, theirs, screen; void *memory; } shared[64]; // (cap 0: it's not in use)
 
+static u64 time_is = 0;
 bool get_time(u64 *time){
-	static u64 now = 0;
-	*time = now++;
+	*time = time_is++;
 	return true;
 }
 
@@ -156,8 +156,13 @@ static void told(struct model *m){
 unsigned launched = 0;
 
 // (a name's as good as its number here)
-u32 auth_check_user(const char *name, const char *pass){
-	return (strcmp(pass, "right") == 0) ? atoi(name) : 0;
+static u32 asked = 0, waited_for = 0, gave = 0; // (the last of those waits)
+u32 auth_try_user(const char *name, const char *pass, u32 *wait){
+	const bool right = strcmp(pass, "right") == 0;
+	*wait = (!right && one_in(3)) ? between(1, 30) : 0;
+	gave = *wait;
+	asked++;
+	return right ? atoi(name) : 0;
 }
 
 static u32 logged_in[SCREENS + 1]; // who the console's been told has (0: nobody since it asked)
@@ -531,6 +536,15 @@ static void click(struct screen *s, struct seat *seat, int column, int half_row)
 static u32 logins = 0;
 
 static void password(struct screen *s, struct seat *seat, const char *pass){
+	if(gave != 0){ // (the last one was wrong, and it said that there's to be a wait)
+		const u32 before = asked;
+		type(s, seat, KEY_ENTER, '\n', 0);
+		if(asked != before) failed("auth was asked before it's time");
+		time_is += gave * 100;
+		logins_count_down();
+		waited_for++;
+	}
+	gave = 0;
 	for(const char *c = pass; *c != '\0'; c++) type(s, seat, KEY_A, *c, 0);
 	type(s, seat, KEY_ENTER, '\n', 0);
 }
@@ -551,9 +565,13 @@ static bool close_box(struct screen *s, struct seat *seat){
 		const u32 user = seat_user(s, seat);
 		type(s, seat, KEY_ESCAPE, 27, 0);
 		for(int i = 0; i < 2; i++) type(s, seat, KEY_TAB, 0, 0); // (to the button, and back)
+		time_is += 3000; // (this one could still have had to wait)
+		logins_count_down();
+		gave = 0;
 		password(s, seat, "wrong");
 		if(!screen_locked(s, user) || !login_unlocks(seat)) failed("the wrong password unlocked it");
 		if(one_in(3)) return false;
+		for(int i = one_in(3) ? 2 : 0; i > 0; i--) password(s, seat, "wrong");
 		password(s, seat, "right");
 		if(screen_locked(s, user) || seat_has_box(seat)) failed("the right password didn't unlock it");
 		unlocks++;
@@ -684,6 +702,7 @@ static void lock_it(struct screen *s, struct seat *seat){
 		if(seat->id == 1) type(s, seat, KEY_ESCAPE, 27, 0);
 		type(s, seat, KEY_A, other, 0);
 		type(s, seat, KEY_ENTER, '\n', 0);
+		gave = 0;
 		password(s, seat, "right");
 		if(seat_user(s, seat) != (u32)other - '0' || stays != screen_has(s, user) || (stays && !screen_locked(s, user))) failed("someone else didn't log in while it was locked");
 		guests++;
@@ -708,6 +727,7 @@ static void log_in_first(struct screen *s, struct seat *seat){
 	}else{
 		type(s, seat, KEY_A, user, 0);
 		type(s, seat, KEY_ENTER, '\n', 0);
+		gave = 0;
 		password(s, seat, right ? "right" : "wrong");
 	}
 	if(s->user != (right ? (u32)user - '0' : 0) || logged_in[s->id] != s->user) failed("the login screen let the wrong one in, or the console doesn't know");
@@ -1007,6 +1027,7 @@ int main(int argc, char **argv){
 	if(slots_used == 0) failed("nothing went through shared memory");
 	if(closes_seen == 0 || logins == 0 || launched == 0 || used_shared == 0) failed("no window was asked to close or shared, or nobody logged in");
 	if(locks_seen == 0 || unlocks == 0 || guests == 0 || seen_locked == 0) failed("nothing was locked, or unlocked, or used while someone else was away");
+	if(waited_for == 0) failed("nobody had to wait");
 	if(clicks == 0) failed("nobody clicked on a button");
 	if(first_logins == 0) failed("nobody used the login screen");
 	if(kept == 0 || cancelled == 0 || waits == 0 || waited == 0) failed("nobody logged out in each of the ways that there are");

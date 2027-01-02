@@ -33,6 +33,8 @@ struct login {
 	bool on_password; // which one is being typed
 	bool on_other; // or it's "Someone else", when it's locked
 	bool wrong; // the last was
+	u64 again_at; // there have been a few, so auth says no to any for this name until then (100ths of a second)
+	u32 wait; // and how many seconds that is, as far as they've been told
 	bool pressing; // the mouse is, on the button
 	char name[32];
 	char password[64];
@@ -114,9 +116,18 @@ static void someone_else(struct screen *s, struct seat *seat){
 	seat_locked(s, seat);
 }
 
+static u64 time_now(void){
+	u64 time = 0;
+	get_time(&time);
+	return time;
+}
+
 static void check(struct screen *s, struct seat *seat){
 	struct login *l = seat->login;
-	const u32 user = auth_check_user(l->name, l->password);
+	if(l->wait != 0){
+		return; // (so they can go on typing it until then)
+	}
+	const u32 user = auth_try_user(l->name, l->password, &l->wait);
 	if(user != 0 && user == l->unlocks){
 		unlock_user(s, user); // (this closes, with those of their other seats)
 		return;
@@ -135,6 +146,20 @@ static void check(struct screen *s, struct seat *seat){
 	}
 	memset(l->password, 0, sizeof(l->password));
 	l->wrong = true;
+	l->again_at = time_now() + l->wait * 100;
+}
+
+void logins_count_down(void){
+	const u64 now = time_now();
+	for(struct screen *s = NULL; (s = screen_next(s)) != NULL;){
+		for(struct seat *seat = s->seats; seat != NULL; seat = seat->next){
+			struct login *l = seat->login;
+			if(l != NULL && l->wait != 0){
+				l->wait = (now < l->again_at) ? (l->again_at - now + 99) / 100 : 0;
+				screen_damage(s, box_rect(s, seat));
+			}
+		}
+	}
 }
 
 void login_key(struct screen *s, struct seat *seat, const console_keypress *key){
@@ -156,6 +181,7 @@ void login_key(struct screen *s, struct seat *seat, const console_keypress *key)
 		memset(l->name, 0, sizeof(l->name));
 		memset(l->password, 0, sizeof(l->password));
 		l->on_password = l->wrong = false;
+		l->wait = 0;
 	}else if(key->key == KEY_ESCAPE){
 		login_close(s, seat);
 		seat_user_is(s, seat, seat->user, seat->name);
@@ -164,11 +190,13 @@ void login_key(struct screen *s, struct seat *seat, const console_keypress *key)
 	}else if(key->value == '\n' && !again){
 		check(s, seat);
 	}else if(key->value == '\b'){
+		l->wait = l->on_password ? l->wait : 0; // (that's for another name)
 		field[(length > 0) ? length - 1 : 0] = '\0';
 	}else if(key->value >= ' ' && key->value < 0x7F && length < most && !(key->keymasks & (CONSOLE_KP_CTRL | CONSOLE_KP_ALT))){
 		field[length] = key->value;
 		field[length + 1] = '\0';
 		l->wrong = false;
+		l->wait = l->on_password ? l->wait : 0;
 	}
 }
 
@@ -323,6 +351,13 @@ void login_draw(const struct screen *s, const struct seat *seat, const draw_pict
 	const bool caps = seat->locks & CONSOLE_KP_CAPS_LOCK;
 	const char *help = caps ? "Caps lock is on" : (l->unlocks == 0) ? (first ? "Enter logs in" : "Enter logs in, and Escape closes this")
 		: "Your windows are still there";
-	text(s, on, x + width, y + 5 * height + height / 4, !l->wrong ? help : caps ? "Not right. Caps lock is on" : "Sorry, that's not right", INK, PAPER);
+	char wait[48];
+	if(caps){
+		snprintf(wait, sizeof(wait), "Wait %u s. Caps lock is on", (unsigned)l->wait);
+	}else{
+		snprintf(wait, sizeof(wait), "Not right. Wait %u second%s", (unsigned)l->wait, (l->wait == 1) ? "" : "s");
+	}
+	help = (l->wait != 0) ? wait : !l->wrong ? help : caps ? "Not right. Caps lock is on" : "Sorry, that's not right";
+	text(s, on, x + width, y + 5 * height + height / 4, help, INK, PAPER);
 	box_button(s, on, button_x(s, l, r) - at_x, button_y(s, r) - at_y, button_name(l), l->on_other || l->pressing, colour);
 }

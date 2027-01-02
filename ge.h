@@ -95,6 +95,8 @@ void login_key(struct screen *s, struct seat *seat, const console_keypress *key)
 // The mouse's left button is pressed somewhere, and then it isn't any more
 void login_press(struct screen *s, struct seat *seat);
 void login_release(struct screen *s, struct seat *seat);
+// Some could be waiting until they can have another go
+void logins_count_down(void);
 // What the time is, for the login screen
 void login_clock(time_t now);
 // What's around that on the login screen
